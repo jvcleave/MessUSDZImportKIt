@@ -1,0 +1,159 @@
+import Foundation
+import ZIPFoundation
+
+/// Coordinates CPU import work on worker actors. Callers provide a stable, accessible local file and own its lifetime.
+public actor USDZImporter
+{
+    private let fileAccess: any USDZFileAccess
+    private let reader = USDStageReader()
+    private let extractor = USDGeometryExtractor()
+
+    public init(fileAccess: any USDZFileAccess)
+    {
+        self.fileAccess = fileAccess
+    }
+
+    public func importFile(_ sourceURL: URL, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
+    {
+        var stage = USDZImportStage.reading
+        var issues: [USDZImportIssue] = []
+        do
+        {
+            try Task.checkCancellation()
+            await progress(stage)
+            guard sourceURL.isFileURL, sourceURL.pathExtension.lowercased() == "usdz"
+            else { throw USDZImportError.unsupportedExtension }
+            let data = try await fileAccess.readData(sourceURL, maximumBytes: 64 * 1024 * 1024)
+            guard data.count <= 64 * 1024 * 1024 else { throw USDZImportError.capacityExceeded }
+            let archive: Archive
+            do { archive = try Archive(data: data, accessMode: .read) }
+            catch { throw USDZImportError.invalidArchive }
+            try Task.checkCancellation()
+            stage = .stage
+            await progress(stage)
+            let description = try await reader.read(sourceURL: sourceURL)
+            issues = description.issues
+            stage = .geometry
+            await progress(stage)
+            let extraction = try await extractor.extractManagedModel(sourceURL: sourceURL, description: description)
+            issues += extraction.issues
+            for mesh in description.meshes.values.sorted(by: { $0.path < $1.path }) where mesh.skipReason == nil && extraction.observedMeshPaths.contains(mesh.path) == false
+            {
+                let coveredBySkippedSubtree = extraction.issues.contains
+                {
+                    $0.disposition == .subtreeSkipped && (mesh.path == $0.sourcePath || mesh.path.hasPrefix($0.sourcePath + "/"))
+                }
+                if coveredBySkippedSubtree == false
+                {
+                    issues.append(USDZImportIssue(stage: .geometry, sourcePath: mesh.path, disposition: .meshSkipped, reason: .unsupportedContent("Model I/O did not expose the authored mesh")))
+                }
+            }
+            guard extraction.triangleCount > 0 else { throw USDZImportError.emptyGeometry }
+            stage = .textures
+            await progress(stage)
+            var images: [String: USDZImage] = [:]
+            var failedImages: [String: USDZImportError] = [:]
+            var byteCount = extraction.geometryByteCount
+            var materials = description.materials
+            var unresolvedMaterials = description.unresolvedMaterials
+            for material in description.materials.values.sorted(by: { $0.path < $1.path })
+            {
+                try Task.checkCancellation()
+                do
+                {
+                    for binding in material.maps.values.sorted(by: { $0.archivePath < $1.archivePath }) where images[binding.archivePath] == nil
+                    {
+                        if let reason = failedImages[binding.archivePath] { throw reason }
+                        let image: USDZImage
+                        do { image = try USDImageDecoder.decode(binding.archivePath, archive: archive) }
+                        catch is CancellationError { throw CancellationError() }
+                        catch
+                        {
+                            let reason = (error as? USDZImportError) ?? .invalidTexture(binding.archivePath)
+                            if case .capacityExceeded = reason { throw reason }
+                            failedImages[binding.archivePath] = reason
+                            throw reason
+                        }
+                        byteCount += image.rgba8Data.count
+                        guard byteCount <= 256 * 1024 * 1024 else { throw USDZImportError.capacityExceeded }
+                        images[binding.archivePath] = image
+                    }
+                }
+                catch let reason as USDZImportError
+                {
+                    if case .capacityExceeded = reason { throw reason }
+                    materials.removeValue(forKey: material.path)
+                    unresolvedMaterials[material.path] = USDZUnresolvedMaterial(path: material.path, name: material.name, reason: reason)
+                    issues.append(USDZImportIssue(stage: .textures, sourcePath: material.path, disposition: .materialUnresolved, reason: reason))
+                }
+            }
+            stage = .validating
+            await progress(stage)
+            var nodes: [USDZNode] = []
+            for node in extraction.nodes
+            {
+                try Task.checkCancellation()
+                var parts: [USDZMeshPart] = []
+                for part in node.parts
+                {
+                    guard let meshPath = description.meshPath(node.nativePath), let plan = description.meshes[meshPath]
+                    else { throw USDZImportError.invalidGeometry(node.nativePath) }
+                    var materialPath: String?
+                    if plan.bindingIssue == nil
+                    {
+                        if plan.materialPaths.count == 1
+                        {
+                            let candidate = plan.materialPaths[0]
+                            let name = String(candidate.split(separator: "/").last ?? "")
+                            if part.materialName == nil || part.materialName == name { materialPath = candidate }
+                        }
+                        else if let name = part.materialName
+                        {
+                            let matches = plan.materialPaths.filter { $0.split(separator: "/").last.map(String.init) == name }
+                            if matches.count == 1 { materialPath = matches[0] }
+                        }
+                        if materialPath == nil
+                        {
+                            issues.append(USDZImportIssue(stage: .validating, sourcePath: meshPath + "/" + part.name, disposition: .materialUnresolved, reason: .unsupportedContent("material assignment could not be matched")))
+                        }
+                    }
+                    if let path = materialPath
+                    {
+                        if let material = materials[path], material.maps.isEmpty == false, part.geometry.textureCoordinates == nil
+                        {
+                            materialPath = nil
+                            issues.append(USDZImportIssue(stage: .validating, sourcePath: meshPath, disposition: .materialUnresolved, reason: .unsupportedContent("native mesh has no UV coordinates")))
+                        }
+                        else if materials[path] == nil && unresolvedMaterials[path] == nil
+                        {
+                            let reason = USDZImportError.unsupportedContent("authored material was not found")
+                            unresolvedMaterials[path] = USDZUnresolvedMaterial(path: path, name: String(path.split(separator: "/").last ?? ""), reason: reason)
+                            issues.append(USDZImportIssue(stage: .validating, sourcePath: path, disposition: .materialUnresolved, reason: reason))
+                        }
+                    }
+                    parts.append(USDZMeshPart(name: part.name, materialPath: materialPath, isDoubleSided: plan.isDoubleSided, geometry: part.geometry))
+                }
+                nodes.append(USDZNode(id: node.id, parentID: node.parentID, name: node.name, sourcePath: node.nativePath, isEnabled: node.isEnabled, localTransform: node.localTransform, parts: parts))
+            }
+            try Task.checkCancellation()
+            return USDZImportResult(
+                sourceFileName: sourceURL.lastPathComponent,
+                title: description.title,
+                author: description.author,
+                license: description.license,
+                sourceMetadata: description.metadata,
+                nodes: nodes,
+                materials: materials.values.sorted { $0.path < $1.path },
+                unresolvedMaterials: unresolvedMaterials.values.sorted { $0.path < $1.path },
+                issues: issues,
+                images: images,
+                bounds: extraction.bounds,
+                vertexCount: extraction.vertexCount,
+                triangleCount: extraction.triangleCount
+            )
+        }
+        catch is CancellationError { throw CancellationError() }
+        catch let error as USDZImportError { throw USDZImportFailure(stage: stage, reason: error, issues: issues) }
+        catch { throw USDZImportFailure(stage: stage, reason: .operationFailed(error.localizedDescription), issues: issues) }
+    }
+}

@@ -1,0 +1,15 @@
+{
+  "OpenUSD": {
+    "version": "26.08",
+    "revision": "cb5613f6da7c61b56fe86dbe8cc1cbe9f0d84ef1"
+  },
+  "oneTBB": {
+    "version": "2022.2.0",
+    "revision": "06ce6212da6710f4bb2d20a1904b018aa44069bf"
+  },
+  "architectures": [
+    "arm64",
+    "x86_64"
+  ],
+  "minimumMacOS": "15.6"
+}

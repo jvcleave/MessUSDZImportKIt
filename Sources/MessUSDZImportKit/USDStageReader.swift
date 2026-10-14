@@ -1,0 +1,669 @@
+import Foundation
+import MessUSDNative
+import MessUSDTBB
+import simd
+
+public struct USDZTextureBinding: Sendable
+{
+    public let archivePath: String
+    public let channel: String
+    public let colorSpace: String
+    public let wrap: String
+    public let scale: SIMD4<Float>
+    public let bias: SIMD4<Float>
+    public let uvSet: String
+}
+
+public struct USDZMaterial: Sendable
+{
+    public let path: String
+    public let name: String
+    public let baseColor: SIMD3<Float>
+    public let metallic: Float
+    public let roughness: Float
+    public let opacity: Float
+    public let opacityThreshold: Float
+    public let emission: SIMD3<Float>
+    public let maps: [String: USDZTextureBinding]
+}
+
+struct USDMeshDescription: Sendable
+{
+    let path: String
+    let isDoubleSided: Bool
+    let materialPaths: [String]
+    let skipReason: USDZImportError?
+    let bindingIssue: USDZImportError?
+}
+
+struct USDStageDescription: Sendable
+{
+    let metadata: USDZSourceMetadata
+    let materials: [String: USDZMaterial]
+    let unresolvedMaterials: [String: USDZUnresolvedMaterial]
+    let meshes: [String: USDMeshDescription]
+    let issues: [USDZImportIssue]
+    let title: String?
+    let author: String?
+    let license: String?
+
+    func meshPath(_ nativePath: String) -> String?
+    {
+        var path = nativePath
+        while path.isEmpty == false
+        {
+            if meshes[path] != nil { return path }
+            guard let separator = path.lastIndex(of: "/") else { return nil }
+            path = String(path[..<separator])
+        }
+        return nil
+    }
+}
+
+/// The bundled OpenUSD library composes the stage. Authored validation produces
+/// an import plan, including recoverable exclusions and unresolved materials.
+actor USDStageReader
+{
+    private enum Value
+    {
+        case text(String)
+        case path(String)
+        case asset(String)
+        case numbers([Double])
+        case arrayDigest(UInt64)
+        case ignored
+    }
+
+    private struct Prim
+    {
+        let type: String
+        let path: String
+        let properties: [String: Value]
+    }
+
+    private enum Token
+    {
+        case word(String)
+        case text(String)
+        case path(String)
+        case asset(String)
+        case group(UInt8, ArraySlice<UInt8>)
+        case symbol(UInt8)
+        case newline
+    }
+
+    private struct Lexer
+    {
+        let bytes: [UInt8]
+        var index = 0
+        var pending: Token?
+
+        mutating func next(skipNewlines: Bool = false) throws -> Token?
+        {
+            if let token = pending
+            {
+                pending = nil
+                if skipNewlines, case .newline = token { return try next(skipNewlines: true) }
+                return token
+            }
+            while index < bytes.count
+            {
+                let byte = bytes[index]
+                if byte == 32 || byte == 9 || byte == 13 { index += 1; continue }
+                if byte == 10
+                {
+                    index += 1
+                    if skipNewlines { continue }
+                    return .newline
+                }
+                if byte == 35
+                {
+                    while index < bytes.count, bytes[index] != 10 { index += 1 }
+                    continue
+                }
+                if byte == 34 { return .text(try readQuoted()) }
+                if byte == 60 || byte == 64
+                {
+                    index += 1
+                    let start = index
+                    let closing: UInt8 = byte == 60 ? 62 : 64
+                    while index < bytes.count, bytes[index] != closing { index += 1 }
+                    guard index < bytes.count else { throw USDZImportError.unsupportedContent("USD asset reference") }
+                    let value = String(decoding: bytes[start ..< index], as: UTF8.self)
+                    index += 1
+                    return byte == 60 ? .path(value) : .asset(value)
+                }
+                if byte == 40 || byte == 91
+                {
+                    let start = index
+                    try skipGroup()
+                    return .group(byte, bytes[start ..< index])
+                }
+                if byte == 123 || byte == 125 || byte == 61 || byte == 44 || byte == 59
+                {
+                    index += 1
+                    return .symbol(byte)
+                }
+                let start = index
+                while index < bytes.count
+                {
+                    let current = bytes[index]
+                    if current <= 32 || [UInt8(34), 35, 40, 41, 91, 93, 123, 125, 61, 44, 59, 60, 64].contains(current) { break }
+                    index += 1
+                }
+                guard index > start else { throw USDZImportError.unsupportedContent("USD syntax") }
+                return .word(String(decoding: bytes[start ..< index], as: UTF8.self))
+            }
+            return nil
+        }
+
+        mutating func readQuoted() throws -> String
+        {
+            let triple = index + 2 < bytes.count && bytes[index + 1] == 34 && bytes[index + 2] == 34
+            index += triple ? 3 : 1
+            var result: [UInt8] = []
+            while index < bytes.count
+            {
+                let byte = bytes[index]
+                if byte == 34
+                {
+                    if triple
+                    {
+                        if index + 2 < bytes.count && bytes[index + 1] == 34 && bytes[index + 2] == 34
+                        { index += 3; return String(decoding: result, as: UTF8.self) }
+                    }
+                    else { index += 1; return String(decoding: result, as: UTF8.self) }
+                }
+                if byte == 92
+                {
+                    index += 1
+                    guard index < bytes.count else { break }
+                    switch bytes[index]
+                    {
+                        case 110: result.append(10)
+                        case 114: result.append(13)
+                        case 116: result.append(9)
+                        default: result.append(bytes[index])
+                    }
+                }
+                else { result.append(byte) }
+                index += 1
+            }
+            throw USDZImportError.unsupportedContent("USD string")
+        }
+
+        mutating func skipGroup() throws
+        {
+            var closing: [UInt8] = []
+            while index < bytes.count
+            {
+                let byte = bytes[index]
+                if byte == 34 { _ = try readQuoted(); continue }
+                if byte == 64 || byte == 60
+                {
+                    let end: UInt8 = byte == 64 ? 64 : 62
+                    index += 1
+                    while index < bytes.count, bytes[index] != end { index += 1 }
+                    guard index < bytes.count else { break }
+                    index += 1
+                    continue
+                }
+                if byte == 35
+                {
+                    while index < bytes.count, bytes[index] != 10 { index += 1 }
+                    continue
+                }
+                switch byte
+                {
+                    case 40: closing.append(41)
+                    case 91: closing.append(93)
+                    case 123: closing.append(125)
+                    case 41, 93, 125:
+                        guard closing.last == byte else { throw USDZImportError.unsupportedContent("USD group") }
+                        closing.removeLast()
+                    default: break
+                }
+                index += 1
+                if closing.isEmpty { return }
+            }
+            throw USDZImportError.unsupportedContent("USD group")
+        }
+    }
+
+    init() {}
+
+    func read(
+        sourceURL: URL
+    ) async throws -> USDStageDescription
+    {
+        try Task.checkCancellation()
+        guard let resourceURL = Bundle.module.url(forResource: "USDResources", withExtension: nil)
+        else { throw USDZImportError.nativeReaderFailure("Bundled USD schema resources are missing.") }
+        let result = MUSDFlatten(sourceURL.path, resourceURL.path, 32 * 1024 * 1024)
+        defer { MUSDRelease(result) }
+        if let error = result.error { throw USDZImportError.nativeReaderFailure(String(cString: error)) }
+        guard let bytes = result.data else { throw USDZImportError.nativeReaderFailure("The native reader returned no data.") }
+        let data = Data(bytes: bytes, count: result.size)
+        try Task.checkCancellation()
+        var lexer = Lexer(bytes: Array(data))
+        var stage: [String: Value] = [:]
+        var provenance: [String: Value] = [:]
+        var prims: [String: Prim] = [:]
+
+        func value(_ token: Token) throws -> Value
+        {
+            switch token
+            {
+                case let .text(text): return .text(text)
+                case let .word(text):
+                    if let number = Double(text) { return .numbers([number]) }
+                    return .text(text)
+                case let .path(path): return .path(path)
+                case let .asset(path): return .asset(path)
+                case let .group(delimiter, bytes):
+                    if delimiter == 91
+                    {
+                        var digest: UInt64 = 14695981039346656037
+                        for byte in bytes where byte > 32 { digest = (digest ^ UInt64(byte)) &* 1099511628211 }
+                        return .arrayDigest(digest)
+                    }
+                    var tuple = Lexer(bytes: Array(bytes.dropFirst().dropLast()))
+                    var numbers: [Double] = []
+                    while let element = try tuple.next(skipNewlines: true)
+                    {
+                        if case let .word(text) = element, let number = Double(text) { numbers.append(number) }
+                        else if case .symbol(44) = element {} else { return .ignored }
+                    }
+                    return .numbers(numbers)
+                default: return .ignored
+            }
+        }
+
+        func assignments(_ bytes: ArraySlice<UInt8>) throws -> [String: Value]
+        {
+            var parser = Lexer(bytes: Array(bytes.dropFirst().dropLast()))
+            var values: [String: Value] = [:]
+            var key: String?
+            while let token = try parser.next(skipNewlines: true)
+            {
+                if case let .word(name) = token { key = name }
+                else if case .symbol(61) = token, let name = key, let next = try parser.next(skipNewlines: true)
+                {
+                    if case .symbol(123) = next
+                    {
+                        var depth = 1
+                        while let member = try parser.next(skipNewlines: true)
+                        {
+                            if case .symbol(123) = member { depth += 1 }
+                            if case .symbol(125) = member { depth -= 1; if depth == 0 { break } }
+                        }
+                    }
+                    else { values[name] = try value(next) }
+                    key = nil
+                }
+            }
+            return values
+        }
+
+        func readBody(
+            type: String,
+            path: String,
+            depth: Int
+        ) throws
+        {
+            guard depth < 128, prims.count < 8192
+            else { throw USDZImportError.capacityExceeded }
+            var properties: [String: Value] = [:]
+            while let token = try lexer.next(skipNewlines: true)
+            {
+                try Task.checkCancellation()
+                if case .symbol(125) = token { prims[path] = Prim(type: type, path: path, properties: properties); return }
+                if case let .word(keyword) = token, ["def", "over", "class"].contains(keyword)
+                {
+                    guard let first = try lexer.next(skipNewlines: true) else { break }
+                    let childType: String
+                    let name: String
+                    if case let .word(primType) = first
+                    {
+                        childType = primType
+                        guard case let .text(primName)? = try lexer.next(skipNewlines: true)
+                        else { throw USDZImportError.unsupportedContent("USD prim name") }
+                        name = primName
+                    }
+                    else if case let .text(primName) = first { childType = ""; name = primName }
+                    else { throw USDZImportError.unsupportedContent("USD prim") }
+                    var opening = try lexer.next(skipNewlines: true)
+                    if case .group? = opening { opening = try lexer.next(skipNewlines: true) }
+                    guard case .symbol(123)? = opening
+                    else { throw USDZImportError.unsupportedContent(name) }
+                    try readBody(type: childType, path: path + "/" + name, depth: depth + 1)
+                    continue
+                }
+                var key: String?
+                var current: Token? = token
+                while let member = current
+                {
+                    if case .newline = member { break }
+                    if case .symbol(125) = member { lexer.pending = member; break }
+                    if case let .word(name) = member { key = name }
+                    if case .symbol(61) = member
+                    {
+                        guard let name = key, let next = try lexer.next(skipNewlines: true)
+                        else { throw USDZImportError.unsupportedContent(path) }
+                        if case .symbol(123) = next
+                        {
+                            var nested = 1
+                            while let entry = try lexer.next()
+                            {
+                                if case .symbol(123) = entry { nested += 1 }
+                                if case .symbol(125) = entry { nested -= 1; if nested == 0 { break } }
+                            }
+                            properties[name] = .ignored
+                        }
+                        else { properties[name] = try value(next) }
+                        let following = try lexer.next()
+                        if case let .group(40, metadata)? = following
+                        {
+                            for (field, item) in try assignments(metadata) { properties[name + "." + field] = item }
+                        }
+                        else
+                        {
+                            lexer.pending = following
+                        }
+                        break
+                    }
+                    current = try lexer.next()
+                }
+            }
+            if path.isEmpty == false { throw USDZImportError.unsupportedContent("incomplete USD prim") }
+        }
+
+        // Root metadata is a balanced group, before any prim definitions.
+        while let token = try lexer.next(skipNewlines: true)
+        {
+            if case let .group(40, header) = token
+            {
+                stage = try assignments(header)
+                var headerLexer = Lexer(bytes: Array(header.dropFirst().dropLast()))
+                while let member = try headerLexer.next(skipNewlines: true)
+                {
+                    if case let .word(name) = member, name == "customLayerData",
+                       case .symbol(61)? = try headerLexer.next(skipNewlines: true),
+                       case .symbol(123)? = try headerLexer.next(skipNewlines: true)
+                    {
+                        var key: String?
+                        while let item = try headerLexer.next(skipNewlines: true)
+                        {
+                            if case .symbol(125) = item { break }
+                            if case let .word(name) = item { key = name }
+                            if case .symbol(61) = item, let name = key, let next = try headerLexer.next(skipNewlines: true)
+                            { provenance[name] = try value(next); key = nil }
+                        }
+                    }
+                }
+            }
+            else { lexer.pending = token; break }
+        }
+        try readBody(type: "", path: "", depth: 0)
+        let unit = try Self.number(stage["metersPerUnit"], defaultValue: 0.01)
+        let rate = try Self.number(stage["timeCodesPerSecond"], defaultValue: 24)
+        let start = try Self.number(stage["startTimeCode"], defaultValue: 0)
+        guard unit > 0, rate > 0 else { throw USDZImportError.invalidSourceMetadata }
+        let axis: USDZSourceUpAxis
+        switch Self.text(stage["upAxis"]) ?? "Y"
+        {
+            case "Y": axis = .y
+            case "Z": axis = .z
+            default: throw USDZImportError.unsupportedContent("USD up axis")
+        }
+
+        func texture(_ connection: String) throws -> USDZTextureBinding
+        {
+            guard let separator = connection.range(of: ".outputs:")
+            else { throw USDZImportError.unsupportedContent("USD texture connection") }
+            let path = String(connection[..<separator.lowerBound])
+            let channel = String(connection[separator.upperBound...])
+            guard ["r", "g", "b", "a", "rgb"].contains(channel),
+                  let reader = prims[path], Self.text(reader.properties["info:id"]) == "UsdUVTexture",
+                  case let .asset(reference)? = reader.properties["inputs:file"],
+                  case let .path(uvConnection)? = reader.properties["inputs:st.connect"],
+                  let uvSeparator = uvConnection.range(of: ".outputs:"),
+                  let uvReader = prims[String(uvConnection[..<uvSeparator.lowerBound])],
+                  Self.text(uvReader.properties["info:id"]) == "UsdPrimvarReader_float2",
+                  let uvSet = Self.text(uvReader.properties["inputs:varname"])
+            else { throw USDZImportError.unsupportedContent(path) }
+            let archivePath: String
+            if reference.hasPrefix(sourceURL.path + "["), reference.hasSuffix("]")
+            { archivePath = String(reference.dropFirst(sourceURL.path.count + 1).dropLast()) }
+            else
+            {
+                guard reference.hasPrefix("/") == false, reference.contains("[") == false
+                else { throw USDZImportError.unsupportedContent("external USD texture") }
+                archivePath = reference
+            }
+            guard archivePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ $0.isEmpty == false && $0 != "." && $0 != ".." }), archivePath.contains("\\") == false
+            else { throw USDZImportError.invalidTexture(archivePath) }
+            let wrapS = Self.text(reader.properties["inputs:wrapS"]) ?? "repeat"
+            let wrapT = Self.text(reader.properties["inputs:wrapT"]) ?? "repeat"
+            guard wrapS == wrapT, ["repeat", "clamp", "mirror"].contains(wrapS)
+            else { throw USDZImportError.unsupportedContent("USD texture wrap") }
+            let colorSpace = Self.text(reader.properties["inputs:sourceColorSpace"]) ?? "auto"
+            guard ["auto", "sRGB", "raw"].contains(colorSpace)
+            else { throw USDZImportError.unsupportedContent("USD texture color space") }
+            return USDZTextureBinding(
+                archivePath: archivePath,
+                channel: channel,
+                colorSpace: colorSpace,
+                wrap: wrapS,
+                scale: try Self.vector4(reader.properties["inputs:scale"], defaultValue: SIMD4<Float>(repeating: 1)),
+                bias: try Self.vector4(reader.properties["inputs:bias"], defaultValue: .zero),
+                uvSet: uvSet
+            )
+        }
+
+        var materials: [String: USDZMaterial] = [:]
+        var unresolvedMaterials: [String: USDZUnresolvedMaterial] = [:]
+        var issues: [USDZImportIssue] = []
+        let orderedPrims = prims.values.sorted { $0.path < $1.path }
+        for prim in orderedPrims where prim.type == "Material"
+        {
+            try Task.checkCancellation()
+            do
+            {
+                guard case let .path(connection)? = prim.properties["outputs:surface.connect"],
+                      let separator = connection.range(of: ".outputs:"),
+                      let shader = prims[String(connection[..<separator.lowerBound])],
+                      Self.text(shader.properties["info:id"]) == "UsdPreviewSurface"
+                else { throw USDZImportError.unsupportedContent("surface shader is not supported UsdPreviewSurface") }
+                if shader.properties.keys.contains(where: { $0.hasSuffix(".timeSamples") })
+                { throw USDZImportError.unsupportedContent("animated material inputs") }
+                if try Self.number(shader.properties["inputs:useSpecularWorkflow"], defaultValue: 0) != 0
+                { throw USDZImportError.unsupportedContent("specular material workflow") }
+                if try Self.number(shader.properties["inputs:clearcoat"], defaultValue: 0) != 0
+                { throw USDZImportError.unsupportedContent("clearcoat") }
+                if shader.properties["inputs:displacement.connect"] != nil
+                { throw USDZImportError.unsupportedContent("material displacement") }
+                var maps: [String: USDZTextureBinding] = [:]
+                let supportedInputs = ["diffuseColor", "metallic", "roughness", "normal", "occlusion", "opacity", "emissiveColor"]
+                for key in shader.properties.keys.sorted() where key.hasSuffix(".connect")
+                {
+                    guard supportedInputs.contains(where: { key == "inputs:" + $0 + ".connect" }),
+                          case .path? = shader.properties[key]
+                    else { throw USDZImportError.unsupportedContent("material input " + key + " at " + prim.path) }
+                }
+                for input in supportedInputs
+                {
+                    if case let .path(connection)? = shader.properties["inputs:" + input + ".connect"]
+                    { maps[input] = try texture(connection) }
+                }
+                guard maps["diffuseColor"]?.channel == nil || maps["diffuseColor"]?.channel == "rgb",
+                      maps["normal"]?.channel == nil || maps["normal"]?.channel == "rgb",
+                      maps["emissiveColor"]?.channel == nil || maps["emissiveColor"]?.channel == "rgb"
+                else { throw USDZImportError.unsupportedContent("texture output channel does not match the material input") }
+                let constantOcclusion = try Self.number(shader.properties["inputs:occlusion"], defaultValue: 1)
+                guard maps["occlusion"] != nil || constantOcclusion == 1,
+                      try Self.number(shader.properties["inputs:ior"], defaultValue: 1.5) == 1.5
+                else { throw USDZImportError.unsupportedContent("constant occlusion or index of refraction") }
+                // Connected shader inputs replace their authored fallback value.
+                // Texture-reader scale/bias is the authored multiplicative math.
+                let base = maps["diffuseColor"] == nil
+                    ? try Self.vector3(shader.properties["inputs:diffuseColor"], defaultValue: SIMD3<Float>(repeating: 0.18))
+                    : SIMD3<Float>(repeating: 1)
+                let emission = maps["emissiveColor"] == nil
+                    ? try Self.vector3(shader.properties["inputs:emissiveColor"], defaultValue: .zero)
+                    : SIMD3<Float>(repeating: 1)
+                let material = USDZMaterial(
+                    path: prim.path,
+                    name: String(prim.path.split(separator: "/").last ?? ""),
+                    baseColor: base,
+                    metallic: maps["metallic"] == nil ? Float(try Self.number(shader.properties["inputs:metallic"], defaultValue: 0)) : 1,
+                    roughness: maps["roughness"] == nil ? Float(try Self.number(shader.properties["inputs:roughness"], defaultValue: 0.5)) : 1,
+                    opacity: maps["opacity"] == nil ? Float(try Self.number(shader.properties["inputs:opacity"], defaultValue: 1)) : 1,
+                    opacityThreshold: Float(try Self.number(shader.properties["inputs:opacityThreshold"], defaultValue: 0)),
+                    emission: emission,
+                    maps: maps
+                )
+                guard [material.metallic, material.roughness, material.opacity, material.opacityThreshold].allSatisfy({ (0 ... 1).contains($0) }),
+                      [material.baseColor.x, material.baseColor.y, material.baseColor.z, material.emission.x, material.emission.y, material.emission.z].allSatisfy({ $0.isFinite && $0 >= 0 })
+                else { throw USDZImportError.unsupportedContent("material factors") }
+                if Set(material.maps.values.map { $0.uvSet }).count > 1
+                { throw USDZImportError.unsupportedContent("multiple material UV sets") }
+                materials[prim.path] = material
+            }
+            catch let reason as USDZImportError
+            {
+                unresolvedMaterials[prim.path] = USDZUnresolvedMaterial(path: prim.path, name: String(prim.path.split(separator: "/").last ?? ""), reason: reason)
+                issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .materialUnresolved, reason: reason))
+            }
+        }
+
+        func inheritedBinding(_ sourcePath: String) -> String?
+        {
+            var path = sourcePath
+            while path.isEmpty == false
+            {
+                if case let .path(binding)? = prims[path]?.properties["material:binding"] { return binding }
+                guard let separator = path.lastIndex(of: "/") else { break }
+                path = String(path[..<separator])
+            }
+            return nil
+        }
+
+        var meshes: [String: USDMeshDescription] = [:]
+        for prim in orderedPrims
+        {
+            try Task.checkCancellation()
+            if ["SkelRoot", "Skeleton", "SkelAnimation", "NurbsPatch", "BasisCurves", "Points", "Camera", "Volume", "DistantLight", "DomeLight", "DiskLight", "RectLight", "SphereLight", "CylinderLight", "GeometryLight", "PortalLight"].contains(prim.type)
+            {
+                issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: .unsupportedContent(prim.type)))
+            }
+            if prim.properties.keys.contains(where: { $0.hasPrefix("xformOp:") && $0.hasSuffix(".timeSamples") })
+            {
+                issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: .unsupportedContent("transform animation; only the source start-time pose is imported")))
+            }
+            if prim.type != "Mesh" { continue }
+            var skipReason: USDZImportError?
+            var doubleSided = false
+            do
+            {
+                doubleSided = try Self.number(prim.properties["doubleSided"], defaultValue: 0) != 0
+                if (Self.text(prim.properties["subdivisionScheme"]) ?? "catmullClark") != "none"
+                { throw USDZImportError.unsupportedContent("subdivision surface") }
+                if (Self.text(prim.properties["orientation"]) ?? "rightHanded") != "rightHanded"
+                { throw USDZImportError.unsupportedContent("left-handed mesh orientation") }
+                var path = prim.path
+                while path.isEmpty == false
+                {
+                    if let ancestor = prims[path], ancestor.properties.keys.contains(where: { $0.hasPrefix("primvars:skel:") || $0 == "skel:skeleton" || $0 == "skel:animationSource" })
+                    { throw USDZImportError.unsupportedContent("skeletal skinning requires a baked pose") }
+                    guard let separator = path.lastIndex(of: "/") else { break }
+                    path = String(path[..<separator])
+                }
+                if prim.properties.keys.contains(where: { $0.hasSuffix(".timeSamples") && $0.hasPrefix("xformOp:") == false })
+                { throw USDZImportError.unsupportedContent("animated mesh geometry or attributes") }
+            }
+            catch let reason as USDZImportError
+            {
+                skipReason = reason
+                issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .meshSkipped, reason: reason))
+            }
+            var materialPaths = Set<String>()
+            if let binding = inheritedBinding(prim.path) { materialPaths.insert(binding) }
+            for subset in orderedPrims where subset.type == "GeomSubset" && subset.path.hasPrefix(prim.path + "/")
+            {
+                if let binding = inheritedBinding(subset.path) { materialPaths.insert(binding) }
+            }
+            var bindingIssue: USDZImportError?
+            if skipReason == nil
+            {
+                do
+                {
+                    guard materialPaths.isEmpty == false
+                    else { throw USDZImportError.unsupportedContent("missing mesh material binding") }
+                    for materialPath in materialPaths.sorted()
+                    {
+                        guard let material = materials[materialPath] else { continue }
+                        for map in material.maps.values.sorted(by: { $0.archivePath < $1.archivePath })
+                        {
+                            let uv = "primvars:" + map.uvSet
+                            guard prim.properties[uv] != nil,
+                                  (Self.text(prim.properties[uv + ".interpolation"]) ?? "constant") == "vertex"
+                            else { throw USDZImportError.unsupportedContent("USD UV interpolation") }
+                            if map.uvSet != "st", let defaultUV = prim.properties["primvars:st"]
+                            {
+                                guard case let .arrayDigest(first) = defaultUV, case let .arrayDigest(second)? = prim.properties[uv], first == second
+                                else { throw USDZImportError.unsupportedContent("multiple USD UV sets") }
+                            }
+                        }
+                    }
+                }
+                catch let reason as USDZImportError
+                {
+                    bindingIssue = reason
+                    issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .materialUnresolved, reason: reason))
+                }
+            }
+            meshes[prim.path] = USDMeshDescription(path: prim.path, isDoubleSided: doubleSided, materialPaths: materialPaths.sorted(), skipReason: skipReason, bindingIssue: bindingIssue)
+        }
+        return USDStageDescription(
+            metadata: USDZSourceMetadata(metersPerUnit: unit, upAxis: axis, sampleTime: start / rate),
+            materials: materials,
+            unresolvedMaterials: unresolvedMaterials,
+            meshes: meshes,
+            issues: issues,
+            title: Self.text(provenance["title"]),
+            author: Self.text(provenance["author"]),
+            license: Self.text(provenance["copyright"])
+        )
+    }
+
+    private static func text(_ value: Value?) -> String?
+    {
+        if case let .text(text)? = value { return text }
+        return nil
+    }
+
+    private static func number(_ value: Value?, defaultValue: Double) throws -> Double
+    {
+        if value == nil { return defaultValue }
+        if case let .numbers(values)? = value, values.count == 1, values[0].isFinite { return values[0] }
+        if case let .text(boolean)? = value, boolean == "true" || boolean == "false" { return boolean == "true" ? 1 : 0 }
+        throw USDZImportError.unsupportedContent("USD numeric input")
+    }
+
+    private static func vector3(_ value: Value?, defaultValue: SIMD3<Float>) throws -> SIMD3<Float>
+    {
+        if value == nil { return defaultValue }
+        guard case let .numbers(values)? = value, values.count == 3, values.allSatisfy({ $0.isFinite && Float($0).isFinite })
+        else { throw USDZImportError.unsupportedContent("USD color input") }
+        return SIMD3<Float>(Float(values[0]), Float(values[1]), Float(values[2]))
+    }
+
+    private static func vector4(_ value: Value?, defaultValue: SIMD4<Float>) throws -> SIMD4<Float>
+    {
+        if value == nil { return defaultValue }
+        guard case let .numbers(values)? = value, values.count == 4, values.allSatisfy({ $0.isFinite && Float($0).isFinite })
+        else { throw USDZImportError.unsupportedContent("USD texture input") }
+        return SIMD4<Float>(Float(values[0]), Float(values[1]), Float(values[2]), Float(values[3]))
+    }
+}
