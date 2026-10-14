@@ -38,6 +38,7 @@ struct USDMeshDescription: Sendable
 
 struct USDStageDescription: Sendable
 {
+    let geometryURL: URL
     let metadata: USDZSourceMetadata
     let materials: [String: USDZMaterial]
     let unresolvedMaterials: [String: USDZUnresolvedMaterial]
@@ -233,17 +234,19 @@ actor USDStageReader
     init() {}
 
     func read(
-        sourceURL: URL
+        sourceURL: URL,
+        geometryURL: URL
     ) async throws -> USDStageDescription
     {
         try Task.checkCancellation()
         guard let resourceURL = Bundle.module.url(forResource: "USDResources", withExtension: nil)
         else { throw USDZImportError.nativeReaderFailure("Bundled USD schema resources are missing.") }
-        let result = MUSDFlatten(sourceURL.path, resourceURL.path, 32 * 1024 * 1024)
+        let result = MUSDPrepare(sourceURL.path, resourceURL.path, geometryURL.path, 32 * 1024 * 1024, 256 * 1024 * 1024)
         defer { MUSDRelease(result) }
         if let error = result.error { throw USDZImportError.nativeReaderFailure(String(cString: error)) }
         guard let bytes = result.data else { throw USDZImportError.nativeReaderFailure("The native reader returned no data.") }
         let data = Data(bytes: bytes, count: result.size)
+        let bakedPaths = Set(result.bakedMeshPaths.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [])
         try Task.checkCancellation()
         var lexer = Lexer(bytes: Array(data))
         var stage: [String: Value] = [:]
@@ -574,8 +577,12 @@ actor USDStageReader
                 var path = prim.path
                 while path.isEmpty == false
                 {
-                    if let ancestor = prims[path], ancestor.properties.keys.contains(where: { $0.hasPrefix("primvars:skel:") || $0 == "skel:skeleton" || $0 == "skel:animationSource" })
-                    { throw USDZImportError.unsupportedContent("skeletal skinning requires a baked pose") }
+                    if let ancestor = prims[path], ancestor.properties.keys.contains(where: { $0.hasPrefix("primvars:skel:") || $0.hasPrefix("skel:") })
+                    {
+                        if bakedPaths.contains(prim.path) == false
+                        { throw USDZImportError.unsupportedContent("skeletal skinning could not be baked at the source start time") }
+                        break
+                    }
                     guard let separator = path.lastIndex(of: "/") else { break }
                     path = String(path[..<separator])
                 }
@@ -586,6 +593,10 @@ actor USDStageReader
             {
                 skipReason = reason
                 issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .meshSkipped, reason: reason))
+            }
+            if skipReason == nil, bakedPaths.contains(prim.path)
+            {
+                issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: .unsupportedContent("skeletal rig; imported a baked start-time pose")))
             }
             var materialPaths = Set<String>()
             if let binding = inheritedBinding(prim.path) { materialPaths.insert(binding) }
@@ -626,6 +637,7 @@ actor USDStageReader
             meshes[prim.path] = USDMeshDescription(path: prim.path, isDoubleSided: doubleSided, materialPaths: materialPaths.sorted(), skipReason: skipReason, bindingIssue: bindingIssue)
         }
         return USDStageDescription(
+            geometryURL: bakedPaths.isEmpty ? sourceURL : geometryURL,
             metadata: USDZSourceMetadata(metersPerUnit: unit, upAxis: axis, sampleTime: start / rate),
             materials: materials,
             unresolvedMaterials: unresolvedMaterials,

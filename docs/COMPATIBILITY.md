@@ -1,6 +1,7 @@
 # USDZ compatibility check
 
-Checked against the user's six local files after explicit partial import was added.
+Checked against the user's local files after explicit partial import was added.
+The biplane, AR-15 and Beetle were rechecked after start-pose baking was added.
 The original assets are not copied into this repository. Completeness describes
 retained CPU data; it does not imply support by a host renderer.
 
@@ -11,8 +12,8 @@ retained CPU data; it does not imply support by a host renderer.
 | Telephone.usdz | Complete | 8 | 0 | None; eight double-sided flags retained |
 | Western_Electric_500_Vintage_Rotary_Telephone.usdz | Complete | 26 | 0 | None; 26 double-sided flags retained |
 | AR-15_assault_rifle_FBX.usdz | Complete | 132 | 0 | None; compact validation export preserves geometry and all double-sided flags |
-| robot.usdz | Failed: no usable geometry | 0 | — | All 12 skinned meshes require pose baking; skeletal metadata reported |
-| toy_biplane_realistic.usdz | Failed: no usable geometry | 0 | — | All 15 skinned meshes require pose baking; clearcoat and skeletal metadata reported |
+| robot.usdz | Previous check failed; baking not rechecked | 0 | — | Earlier importer skipped all 12 skinned meshes |
+| toy_biplane_realistic.usdz | Partial | 14 | 1 | Baked start pose; rig/animation omitted, clearcoat unresolved, one mesh has zero-length normals |
 
 Beetle retains its previous 70 nodes, 4 materials, 20 textures,
 36,172 vertices and 39,935 triangles. Its partial classification now explicitly
@@ -33,10 +34,19 @@ ceiling. Omitting unused default mesh geometry arrays reduces validation text
 to 290,491 bytes. Model I/O still reads original geometry; no source, geometry
 or decoded-payload limit was raised.
 
-Robot and biplane fail with `emptyGeometry` after collecting path-specific issues,
-so the example can show why every mesh was skipped. The input files are not being
-classified as corrupt; an animated/skinned mesh needs a baked pose or a separate
-skinning implementation before it can safely become static geometry.
+The biplane retains 29 hierarchy nodes, 52,694 vertices and 26,136 triangles.
+OpenUSD produces a verified start-pose bake for all 15 meshes. The existing strict
+geometry validator then rejects propeller mesh `pCylinder23`, whose baked normals
+contain zero-length values; its issue identifies vertex 101 in Model I/O's split
+vertex data. The other 14 meshes remain usable. Its one clearcoat material is
+returned unresolved with the authored path/name; MessScene applies its approved
+named standard-material policy. The original archive is preserved.
+
+The independent saved pose fixture verifies vertex and rigid skinning, skeleton
+and mesh coordinate-space compensation, source units/time, face-varying normals,
+UV/material preservation, skipped invalid joint indices and malformed animation,
+unchanged source bytes
+and temporary-workspace cleanup after both success and post-bake cancellation.
 
 A reported material issue is the first reason that material could not be faithfully
 represented. Resolving it may reveal additional unsupported inputs. Independent

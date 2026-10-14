@@ -25,8 +25,8 @@ for binary in [app / 'Contents/MacOS/USDZImportExample',
         raise SystemExit(f'{binary}: does not have the expected signing team')
     if not re.search(r'flags=.*\bruntime\b', signature):
         raise SystemExit(f'{binary}: hardened runtime is not enabled')
-    if not {'arm64', 'x86_64'}.issubset(set(output('lipo', '-archs', binary).split())):
-        raise SystemExit(f'{binary}: missing a required architecture')
+    if output('lipo', '-archs', binary).split() != ['arm64']:
+        raise SystemExit(f'{binary}: expected the arm64 distribution architecture')
     for line in output('otool', '-L', binary).splitlines():
         if not line.startswith('\t'): continue
         dependency = line.strip().split(' (', 1)[0]
@@ -47,4 +47,4 @@ if not (resources / 'USDResources/plugInfo.json').is_file():
     raise SystemExit('Bundled OpenUSD schema resources are missing')
 if not (resources / 'ThirdPartyNotices').is_dir():
     raise SystemExit('Bundled dependency license notices are missing')
-print('Verified universal hardened app, matching-team frameworks, sandbox, schema resources and relocatable dependencies.')
+print('Verified arm64 hardened app, matching-team frameworks, sandbox, schema resources and relocatable dependencies.')

@@ -6,11 +6,21 @@
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usd/relationship.h>
+#include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdSkel/bakeSkinning.h>
+#include <pxr/usd/usdSkel/cache.h>
+#include <pxr/usd/usdSkel/root.h>
+#include <pxr/usd/usdSkel/skeletonQuery.h>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <mutex>
 #include <string>
+#include <stdexcept>
+#include <sys/stat.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -20,7 +30,151 @@ static MUSDResult failure(const std::string &message) {
     return result;
 }
 
-MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t maximumBytes) {
+// The reference baker writes only completed deformations. Inspect its separate
+// authoring layer, rather than mistaking undeformed source points for a bake.
+static bool hasBakedValue(const SdfLayerHandle &layer, const SdfPath &path, double time) {
+    auto attribute = layer->GetAttributeAtPath(path);
+    if (!attribute) return false;
+    const auto samples = layer->ListTimeSamplesForPath(path);
+    return samples.empty() ? attribute->HasDefaultValue() : samples.count(time) != 0;
+}
+
+static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPath,
+                            size_t maximumGeometryBytes) {
+    bool hasRig = false;
+    source->Traverse(SdfPath::AbsoluteRootPath(), [&source, &hasRig](const SdfPath &path) {
+        if (auto prim = source->GetPrimAtPath(path)) {
+            if (prim->GetTypeName() == TfToken("SkelRoot")) hasRig = true;
+        }
+    });
+    if (!hasRig) return {};
+    auto poseSource = SdfLayer::CreateAnonymous();
+    poseSource->TransferContent(source);
+    auto bakedValues = SdfLayer::CreateAnonymous();
+    auto stage = UsdStage::Open(poseSource, bakedValues);
+    if (!stage) throw std::runtime_error("OpenUSD could not prepare the pose stage.");
+    const double time = stage->GetStartTimeCode();
+    if (!std::isfinite(time)) throw std::runtime_error("The source pose time is invalid.");
+    // Evaluate animated attributes first, including single-sample animation.
+    // The reference baker also evaluates default time, and may otherwise leave
+    // only a default/rest pose when evaluation at the requested time fails.
+    stage->SetEditTarget(poseSource);
+    for (const auto &prim : stage->Traverse()) {
+        for (const auto &attribute : prim.GetAttributes()) {
+            if (attribute.GetNumTimeSamples() == 0) continue;
+            VtValue value;
+            if (!attribute.Get(&value, UsdTimeCode(time))) throw std::runtime_error("A source pose value could not be evaluated.");
+            if (!attribute.Clear() || !attribute.Set(value)) throw std::runtime_error("A source pose value could not be frozen.");
+        }
+    }
+    stage->SetEditTarget(bakedValues);
+    TfErrorMark bakeErrors;
+    UsdSkelCache cache;
+    UsdSkelBakeSkinningParms parms;
+    parms.saveLayers = false;
+    parms.deformationFlags = UsdSkelBakeSkinningParms::DeformWithSkinning;
+    parms.updateExtents = false;
+    parms.updateExtentHints = false;
+    for (const auto &prim : stage->Traverse()) {
+        if (!prim.IsA<UsdSkelRoot>() || prim.IsInstance() || prim.IsInstanceProxy()) continue;
+        const UsdSkelRoot root(prim);
+        cache.Populate(root, UsdPrimDefaultPredicate);
+        std::vector<UsdSkelBinding> bindings;
+        if (!cache.ComputeSkelBindings(root, &bindings, UsdPrimDefaultPredicate)) continue;
+        for (const auto &binding : bindings) {
+            const auto skeleton = cache.GetSkelQuery(binding.GetSkeleton());
+            if (!skeleton) continue;
+            const auto animation = skeleton.GetAnimQuery();
+            bool authoredAnimation = false;
+            for (auto ancestor = binding.GetSkeleton().GetPrim(); ancestor; ancestor = ancestor.GetParent()) {
+                SdfPathVector targets;
+                auto relationship = ancestor.GetRelationship(TfToken("skel:animationSource"));
+                if (relationship && relationship.GetTargets(&targets) && !targets.empty()) {
+                    authoredAnimation = true;
+                    break;
+                }
+            }
+            if (authoredAnimation && !animation) continue;
+            if (animation) {
+                VtMatrix4dArray transforms;
+                // SkeletonQuery intentionally falls back to rest transforms
+                // on malformed animation. Require the animation itself to work.
+                if (!animation.ComputeJointLocalTransforms(&transforms, UsdTimeCode(time))) continue;
+            }
+            VtArray<UsdSkelSkinningQuery> targets;
+            for (const auto &query : binding.GetSkinningTargets()) {
+                if (!query.GetPrim().IsA<UsdGeomMesh>() || query.GetPrim().IsInstance() || query.GetPrim().IsInstanceProxy() || query.HasBlendShapes()) continue;
+                // Match the existing mesh capacity before asking the baker to
+                // allocate deformed arrays. Final split-vertex limits remain in Swift.
+                VtVec3fArray points;
+                if (!UsdGeomMesh(query.GetPrim()).GetPointsAttr().Get(&points, UsdTimeCode(time))) continue;
+                if (points.size() > 100000) throw std::runtime_error("The model exceeds the supported import capacity.");
+                targets.push_back(query);
+            }
+            if (!targets.empty()) parms.bindings.emplace_back(binding.GetSkeleton(), targets);
+        }
+    }
+    if (parms.bindings.empty()) {
+        bakeErrors.Clear();
+        return {};
+    }
+    parms.layers.assign(1, bakedValues);
+    parms.layerIndices.assign(parms.bindings.size(), 0);
+    const bool completed = UsdSkelBakeSkinning(cache, parms, GfInterval(time, time));
+    // Invalid bindings remain unsupported per mesh. They must not poison valid
+    // static siblings or the original-stage validation export.
+    bakeErrors.Clear();
+    if (!completed) return {};
+    std::string paths;
+    std::vector<SdfPath> meshPaths;
+    for (const auto &binding : parms.bindings) {
+        for (const auto &query : binding.GetSkinningTargets()) {
+            const auto path = query.GetPrim().GetPath();
+            if (query.IsRigidlyDeformed()) {
+                if (!hasBakedValue(bakedValues, path.AppendProperty(TfToken("xformOp:transform")), time)) continue;
+            } else {
+                if (!hasBakedValue(bakedValues, path.AppendProperty(TfToken("points")), time)) continue;
+                if (UsdGeomMesh(query.GetPrim()).GetNormalsAttr().HasValue() &&
+                    !hasBakedValue(bakedValues, path.AppendProperty(TfToken("normals")), time)) continue;
+            }
+            meshPaths.push_back(path);
+            paths += path.GetString() + "\n";
+        }
+    }
+    if (meshPaths.empty()) return {};
+    auto frozen = UsdStage::Open(stage->Flatten());
+    if (!frozen) throw std::runtime_error("OpenUSD could not freeze the pose stage.");
+    for (const auto &path : meshPaths) {
+        auto prim = frozen->GetPrimAtPath(path);
+        for (const auto &attribute : prim.GetAttributes()) {
+            // Freeze completed deformation to defaults: Model I/O reads mesh
+            // points at default time, unlike its sampled transform component.
+            if (!bakedValues->GetAttributeAtPath(attribute.GetPath())) continue;
+            VtValue value;
+            if (!attribute.Get(&value, UsdTimeCode(time))) throw std::runtime_error("A baked pose value is missing.");
+            attribute.Clear();
+            attribute.Set(value);
+        }
+    }
+    // Prevent Model I/O applying the rig a second time. Validation still uses
+    // the original source layer, including bindings and animation diagnostics.
+    for (auto prim : frozen->Traverse()) {
+        for (const auto &property : prim.GetProperties()) {
+            const auto name = property.GetName().GetString();
+            if (name.compare(0, 5, "skel:") == 0 || name.compare(0, 14, "primvars:skel:") == 0)
+                prim.RemoveProperty(property.GetName());
+        }
+        if (prim.IsA<UsdSkelRoot>()) prim.SetTypeName(TfToken("Xform"));
+    }
+    if (!frozen->GetRootLayer()->Export(geometryPath)) throw std::runtime_error("OpenUSD could not write the prepared geometry.");
+    struct stat info = {};
+    if (stat(geometryPath, &info) != 0 || info.st_size < 0 || static_cast<size_t>(info.st_size) > maximumGeometryBytes)
+        throw std::runtime_error("The prepared geometry exceeds the import capacity.");
+    return paths;
+}
+
+static MUSDResult prepare(const char *filePath, const char *resourcePath, const char *geometryPath,
+                          size_t maximumBytes, size_t maximumGeometryBytes) {
     try {
         if (!filePath || !resourcePath || maximumBytes == 0) return failure("Invalid native reader arguments.");
         static std::once_flag resources;
@@ -34,6 +188,8 @@ MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t ma
             return failure("OpenUSD could not open the USDZ stage.");
         }
         auto layer = stage->Flatten();
+        std::string bakedPaths;
+        if (layer && geometryPath) bakedPaths = bakePose(layer, geometryPath, maximumGeometryBytes);
         if (layer) {
             // This layer is only for authored validation. Model I/O reads the
             // original file for geometry. Avoid serializing unused bulk defaults,
@@ -64,6 +220,7 @@ MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t ma
         if (!result.data) return failure("Unable to allocate the composed USD stage.");
         memcpy(result.data, text.data(), text.size());
         result.size = text.size();
+        if (!bakedPaths.empty()) result.bakedMeshPaths = strdup(bakedPaths.c_str());
         return result;
     } catch (const std::exception &error) {
         return failure(error.what());
@@ -72,9 +229,20 @@ MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t ma
     }
 }
 
+MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t maximumBytes) {
+    return prepare(filePath, resourcePath, nullptr, maximumBytes, 0);
+}
+
+MUSDResult MUSDPrepare(const char *filePath, const char *resourcePath, const char *geometryPath,
+                       size_t maximumBytes, size_t maximumGeometryBytes) {
+    if (!geometryPath || maximumGeometryBytes == 0) return failure("Invalid geometry staging arguments.");
+    return prepare(filePath, resourcePath, geometryPath, maximumBytes, maximumGeometryBytes);
+}
+
 void MUSDRelease(MUSDResult result) {
     free(result.data);
     free(result.error);
+    free(result.bakedMeshPaths);
 }
 
 const char *MUSDVersion(void) { return "OpenUSD 26.08"; }

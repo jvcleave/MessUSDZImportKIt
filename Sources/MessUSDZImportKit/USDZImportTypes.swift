@@ -182,6 +182,11 @@ public enum USDZImportError: Error, LocalizedError, Sendable
 public protocol USDZFileAccess: Sendable
 {
     func readData(_ url: URL, maximumBytes: Int) async throws -> Data
+    /// Supplies an empty, writable directory for transient native geometry.
+    /// Removes it after the operation returns or throws, including cancellation.
+    func withTemporaryDirectory<Result: Sendable>(
+        _ operation: @Sendable (URL) async throws -> Result
+    ) async throws -> Result
 }
 
 struct USDNativeMeshPart: Sendable

@@ -29,6 +29,7 @@ target.build_configurations.each do |config|
     'GENERATE_INFOPLIST_FILE' => 'YES',
     'INFOPLIST_FILE' => 'USDZImportExample/Info.plist',
     'MACOSX_DEPLOYMENT_TARGET' => '15.6',
+    'ARCHS' => 'arm64',
     'CODE_SIGN_STYLE' => 'Automatic',
     'ENABLE_APP_SANDBOX' => 'YES',
     'CODE_SIGN_ENTITLEMENTS' => 'USDZImportExample/USDZImportExample.entitlements',

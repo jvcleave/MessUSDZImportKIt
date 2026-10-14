@@ -11,39 +11,55 @@ It runs in process through a narrow C bridge; the application does not invoke
 Model I/O handles geometry extraction inside a worker actor. Native objects never
 escape the package.
 
-## Requirements and setup
+## Requirements and quick start
 
-- macOS 15.6 or newer; Xcode with Swift 6.2 or newer.
-- Building the native artifacts requires CMake and Python 3.12 or newer.
-- Regenerating the example project additionally requires Ruby's `xcodeproj` gem.
-  The generated project is included; regeneration is normally unnecessary.
-  Set `USDZ_EXAMPLE_DEVELOPMENT_TEAM` when regenerating to select your signing team.
+- Apple Silicon Mac running macOS 15.6 or newer; Xcode with Swift 6.2 or newer.
+- The arm64 native XCFrameworks, headers, schemas and dependency licenses are
+  included in Git. No CMake, Python, native source cache or separate binary
+  download is required to build the package or example. Authenticate to the
+  private repository through your usual Git access.
 
-From this repository:
+Clone the repository and open the included example project in Xcode, or build
+the package directly:
+
+```sh
+git clone https://github.com/jvcleave/MessUSDZImportKIt.git
+cd MessUSDZImportKIt
+swift build --scratch-path "$HOME/Library/Developer/Xcode/DerivedData/MESS-LocalBuilds/MessUSDZImportKit/swiftpm"
+```
+
+The source files and binaries are versioned together. `Native/versions.json`
+records the source and artifact SHA-256 hashes, pinned dependency revisions,
+architecture and deployment target. Normal SwiftPM resolution uses the included
+local artifacts; no Git LFS setup or private release-asset authentication is needed.
+
+## Rebuilding native artifacts
+
+Only maintainers changing native code need CMake and Python 3.12 or newer. The
+optional example-project generator additionally requires Ruby's `xcodeproj` gem.
+Set `USDZ_EXAMPLE_DEVELOPMENT_TEAM` when regenerating to select your signing team.
+Before repackaging, move the existing `Native/Artifacts` directory aside so it is
+preserved for review. From this repository:
 
 ```sh
 python3 Scripts/fetch-native-sources.py
 python3 Scripts/build-native.py --arch arm64
-python3 Scripts/build-native.py --arch x86_64
 python3 Scripts/package-native.py
+python3 Scripts/verify-native-artifacts.py
 ```
 
-Both architectures are required for the universal XCFrameworks. Builds and source
+The distribution contains arm64 only. Builds and source
 caches live under `$MESS_BUILD_CACHE_ROOT/MessUSDZImportKit/native`, or under
 `~/Library/Developer/Xcode/DerivedData/MESS-LocalBuilds/MessUSDZImportKit/native`
 when the variable is unset. Source downloads are pinned by revision and SHA-256.
 Python and CMake are build-time dependencies only.
 
-Generated XCFrameworks live in ignored `Native/Artifacts/`. A fresh checkout must
-run the setup above before SwiftPM can resolve the local binary targets. Publishing
-versioned binary release assets and switching the manifest to checksum-pinned
-remote binary targets is a separate distribution step; no release has been made.
+Generated XCFrameworks live in tracked `Native/Artifacts/`; commit matching native
+sources, artifact files and `Native/versions.json` together. Packaging checks that
+the source/header hashes match the inputs recorded when the framework was linked.
 Schema resources and third-party licenses are included in the Swift resource bundle.
 `package-native.py` refuses to overwrite existing distribution artifacts. To
 rebuild them, move the existing XCFrameworks aside first; compiler caches can be reused.
-Also move the previous `native/universal` packaging workspace aside in the
-centralized cache. Packaging refuses to overlay its framework symlinks or overwrite
-existing artifacts; pinned source and per-architecture compiler caches are reusable.
 
 ## Example app
 
@@ -77,8 +93,8 @@ SIGN_IDENTITY='Apple Development: Your Name (CERTIFICATE_ID)' \
 DEVELOPMENT_TEAM='YOUR_TEAM_ID' Scripts/archive-example.sh
 ```
 
-The script verifies matching signing teams, hardened runtime, both CPU
-architectures, sandbox entitlements, bundled schema resources and relocatable
+The script verifies matching signing teams, hardened runtime, arm64 architecture,
+sandbox entitlements, bundled schema resources and relocatable
 library dependencies. It does not export, notarize, upload or publish anything.
 
 ## Package use
@@ -93,8 +109,12 @@ let result = try await importer.importFile(managedUSDZURL) { stage in
 ```
 
 The host supplies `USDZFileAccess.readData(_:maximumBytes:)`, which must enforce
-the byte limit before allocating an oversized payload. The file must remain
-accessible and unchanged for the entire import: the native reader and Model I/O
+the byte limit before allocating an oversized payload, and
+`withTemporaryDirectory(_:)`, which supplies an empty writable directory and
+removes it after the operation returns or throws, including cancellation. The
+native reader may write a transient `pose.usdc` there for geometry extraction.
+The source file must remain accessible and unchanged for the entire import:
+the native reader and Model I/O
 also read the URL. Security-scoped access, staging, persistence, thumbnails,
 rendering and external attribution such as Sketchfab metadata belong to the host.
 
@@ -132,8 +152,14 @@ native instances skip their subtree because child transforms cannot be preserved
 safely. Ancestor nodes remain available to support the surviving hierarchy.
 Bounds and geometry counts cover only surviving mesh parts.
 
-Skinned meshes and animated mesh attributes are skipped explicitly; pose baking
-is not implemented. Independent static meshes can survive in the same file.
+Skeletal meshes with valid bindings are baked by bundled OpenUSD at the authored
+start time. A temporary USD geometry stage freezes verified deformed points,
+normals and rigid transforms; Model I/O then extracts static values. Validation
+and textures still come from the original archive, which is never rewritten.
+Malformed bound animation is rejected instead of falling back to a rest pose.
+Issues report that the rig and animation were omitted. Unbakeable meshes,
+blend-shape deformation and other animated mesh attributes are skipped explicitly.
+Independent usable meshes can survive in the same file.
 Transform animation is sampled at the source start time, with an issue stating
 that animation was not imported. Cameras/lights and other recognized unsupported
 scene components are reported; their usable transform hierarchy can remain.
@@ -149,7 +175,8 @@ it does not promise that a host renderer supports all retained values.
 ## Limits
 
 Current bounded limits are 64 MiB source files, 32 MiB composed validation text,
-4096 nodes, 128 hierarchy levels, 100,000 vertices per mesh and 600,000 indices per mesh part,
+256 MiB prepared geometry files, 4096 nodes, 128 hierarchy levels,
+100,000 vertices per mesh and 600,000 indices per mesh part,
 4096-pixel texture dimensions, 32 MiB per encoded texture and 256 MiB total
 decoded geometry/texture data. Cancellation is checked between major stages and
 inside Swift extraction loops; an active OpenUSD composition call completes

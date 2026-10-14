@@ -1,0 +1,120 @@
+#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 0.5
+    upAxis = "Y"
+    startTimeCode = 24
+    endTimeCode = 48
+    timeCodesPerSecond = 24
+)
+
+def SkelRoot "Root"
+{
+    double3 xformOp:translate = (0, 5, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Skeleton "Rig" (prepend apiSchemas = ["SkelBindingAPI"])
+    {
+        uniform token[] joints = ["joint"]
+        uniform matrix4d[] bindTransforms = [( (1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1) )]
+        uniform matrix4d[] restTransforms = [( (1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1) )]
+        rel skel:animationSource = </Root/Animation>
+        double3 xformOp:translate.timeSamples = { 24: (2, 0, 0) }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def SkelAnimation "Animation"
+    {
+        uniform token[] joints = ["joint"]
+        float3[] translations.timeSamples = { 24: [(3,0,0)], 48: [(30,0,0)] }
+        quatf[] rotations = [(0.70710678, 0, 0.70710678, 0)]
+        half3[] scales = [(1,1,1)]
+    }
+    def Material "Blue"
+    {
+        token outputs:surface.connect = </Root/Blue/Surface.outputs:surface>
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.1, 0.2, 0.8)
+            token outputs:surface
+        }
+    }
+    def Skeleton "BrokenRig" (prepend apiSchemas = ["SkelBindingAPI"])
+    {
+        uniform token[] joints = ["joint"]
+        uniform matrix4d[] bindTransforms = [( (1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1) )]
+        uniform matrix4d[] restTransforms = [( (1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1) )]
+        rel skel:animationSource = </Root/BrokenAnimation>
+    }
+    def SkelAnimation "BrokenAnimation"
+    {
+        uniform token[] joints = ["joint"]
+        float3[] translations = [(0,0,0)]
+        float3[] translations.timeSamples = { 24: [], 48: [(0,0,0)] }
+        quatf[] rotations = [(1,0,0,0)]
+        half3[] scales = [(1,1,1)]
+    }
+    def Mesh "Weighted" (prepend apiSchemas = ["SkelBindingAPI", "MaterialBindingAPI"])
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0,1,2]
+        normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1)] (interpolation = "faceVarying")
+        texCoord2f[] primvars:st = [(0,0), (1,0), (0,1)] (interpolation = "vertex")
+        int[] primvars:skel:jointIndices = [0,0,0] (interpolation = "vertex"
+            elementSize = 1)
+        float[] primvars:skel:jointWeights = [1,1,1] (interpolation = "vertex"
+            elementSize = 1)
+        matrix4d primvars:skel:geomBindTransform = ( (1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1) )
+        rel skel:skeleton = </Root/Rig>
+        rel material:binding = </Root/Blue>
+        double3 xformOp:translate = (10,0,0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Mesh "Rigid" (prepend apiSchemas = ["SkelBindingAPI", "MaterialBindingAPI"])
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0,0,2), (1,0,2), (0,1,2)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0,1,2]
+        normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1)] (interpolation = "vertex")
+        int[] primvars:skel:jointIndices = [0] (interpolation = "constant"
+            elementSize = 1)
+        float[] primvars:skel:jointWeights = [1] (interpolation = "constant"
+            elementSize = 1)
+        matrix4d primvars:skel:geomBindTransform = ( (1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1) )
+        rel skel:skeleton = </Root/Rig>
+        rel material:binding = </Root/Blue>
+        double3 xformOp:translate = (20,0,0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Mesh "InvalidWeights" (prepend apiSchemas = ["SkelBindingAPI", "MaterialBindingAPI"])
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0,1,2]
+        normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1)] (interpolation = "vertex")
+        int[] primvars:skel:jointIndices = [9,9,9] (interpolation = "vertex"
+            elementSize = 1)
+        float[] primvars:skel:jointWeights = [1,1,1] (interpolation = "vertex"
+            elementSize = 1)
+        rel skel:skeleton = </Root/Rig>
+        rel material:binding = </Root/Blue>
+    }
+    def Mesh "InvalidAnimation" (prepend apiSchemas = ["SkelBindingAPI", "MaterialBindingAPI"])
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0,1,2]
+        normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1)] (interpolation = "vertex")
+        int[] primvars:skel:jointIndices = [0,0,0] (interpolation = "vertex"
+            elementSize = 1)
+        float[] primvars:skel:jointWeights = [1,1,1] (interpolation = "vertex"
+            elementSize = 1)
+        rel skel:skeleton = </Root/BrokenRig>
+        rel material:binding = </Root/Blue>
+    }
+}

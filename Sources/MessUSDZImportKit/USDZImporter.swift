@@ -15,6 +15,21 @@ public actor USDZImporter
 
     public func importFile(_ sourceURL: URL, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
     {
+        do
+        {
+            try Task.checkCancellation()
+            return try await fileAccess.withTemporaryDirectory
+            { directory in
+                try await self.importFile(sourceURL, geometryURL: directory.appendingPathComponent("pose.usdc"), progress: progress)
+            }
+        }
+        catch is CancellationError { throw CancellationError() }
+        catch let failure as USDZImportFailure { throw failure }
+        catch { throw USDZImportFailure(stage: .reading, reason: .operationFailed(error.localizedDescription), issues: []) }
+    }
+
+    private func importFile(_ sourceURL: URL, geometryURL: URL, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
+    {
         var stage = USDZImportStage.reading
         var issues: [USDZImportIssue] = []
         do
@@ -31,11 +46,11 @@ public actor USDZImporter
             try Task.checkCancellation()
             stage = .stage
             await progress(stage)
-            let description = try await reader.read(sourceURL: sourceURL)
+            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL)
             issues = description.issues
             stage = .geometry
             await progress(stage)
-            let extraction = try await extractor.extractManagedModel(sourceURL: sourceURL, description: description)
+            let extraction = try await extractor.extractManagedModel(sourceURL: description.geometryURL, description: description)
             issues += extraction.issues
             for mesh in description.meshes.values.sorted(by: { $0.path < $1.path }) where mesh.skipReason == nil && extraction.observedMeshPaths.contains(mesh.path) == false
             {

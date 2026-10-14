@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build distributable native frameworks from pinned sources; no runtime downloads."""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -79,4 +81,9 @@ run('xcrun', 'clang++', '-std=c++17', '-O2', '-arch', args.arch, '-mmacosx-versi
     '-Wl,-install_name,@rpath/MessUSDNative.framework/Versions/A/MessUSDNative',
     '-o', native_framework / 'MessUSDNative')
 run('strip', '-x', native_framework / 'MessUSDNative')
+(frameworks / 'build-inputs.json').write_text(json.dumps({
+    'architecture': args.arch,
+    'sourceSHA256': {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in [repo / 'Native/Bridge/MessUSDNative.cpp', repo / 'Native/include/MessUSDNative.h']}
+}, indent=2) + '\n')
 print('Native frameworks built:', frameworks, flush=True)

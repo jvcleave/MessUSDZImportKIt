@@ -19,8 +19,8 @@ actor USDGeometryExtractor
     {
         try Task.checkCancellation()
         guard sourceURL.isFileURL,
-              sourceURL.pathExtension.lowercased() == "usdz",
-              MDLAsset.canImportFileExtension("usdz")
+              ["usdz", "usdc"].contains(sourceURL.pathExtension.lowercased()),
+              MDLAsset.canImportFileExtension(sourceURL.pathExtension)
         else { throw USDZImportError.unsupportedExtension }
         let metadata = description.metadata
         let unitScale = Float(metadata.metersPerUnit)
@@ -259,7 +259,7 @@ actor USDGeometryExtractor
     {
         guard let attribute = mesh.vertexAttributeData(forAttributeNamed: name, as: .float3),
               attributeIsValid(attribute: attribute, count: mesh.vertexCount, componentCount: 3)
-        else { throw USDZImportError.invalidGeometry(mesh.name) }
+        else { throw USDZImportError.invalidGeometry("\(mesh.name): invalid \(name) vertex data") }
         var vectors: [SIMD3<Float>] = []
         vectors.reserveCapacity(mesh.vertexCount)
         for vertexIndex in 0 ..< mesh.vertexCount
@@ -267,9 +267,10 @@ actor USDGeometryExtractor
             if vertexIndex.isMultiple(of: 1024) { try Task.checkCancellation() }
             let offset = vertexIndex * attribute.stride
             let vector = SIMD3<Float>(attribute.dataStart.loadUnaligned(fromByteOffset: offset, as: Float.self), attribute.dataStart.loadUnaligned(fromByteOffset: offset + 4, as: Float.self), attribute.dataStart.loadUnaligned(fromByteOffset: offset + 8, as: Float.self))
-            guard vector.x.isFinite, vector.y.isFinite, vector.z.isFinite,
-                  name != MDLVertexAttributeNormal || simd_length_squared(vector) > 0.000_001
-            else { throw USDZImportError.invalidGeometry(mesh.name) }
+            guard vector.x.isFinite, vector.y.isFinite, vector.z.isFinite
+            else { throw USDZImportError.invalidGeometry("\(mesh.name): non-finite \(name) at vertex \(vertexIndex)") }
+            if name == MDLVertexAttributeNormal, simd_length_squared(vector) <= 0.000_001
+            { throw USDZImportError.invalidGeometry("\(mesh.name): zero-length normal at vertex \(vertexIndex)") }
             vectors.append(vector)
         }
         return vectors
