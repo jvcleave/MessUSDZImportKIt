@@ -12,7 +12,9 @@ typedef struct {
     char *error;
 } MUSDResult;
 
-/// Reads USD through the bundled OpenUSD library. Free every result with MUSDRelease.
+/// Composes bounded validation text through bundled OpenUSD. Default Mesh point,
+/// normal and topology arrays are omitted; geometry is read separately from the source.
+/// Free every result with MUSDRelease.
 __attribute__((visibility("default"))) MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t maximumBytes);
 __attribute__((visibility("default"))) void MUSDRelease(MUSDResult result);
 __attribute__((visibility("default"))) const char *MUSDVersion(void);

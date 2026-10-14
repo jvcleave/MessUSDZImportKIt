@@ -1,7 +1,7 @@
 # Codex Handoff: Explicit partial USDZ import
 
 - Updated: 2026-10-14 (America/New_York)
-- Owning repository: `/Users/jvcleave/Documents/WORK_IN_PROGRESS/GITHUB/PRIVATE/MessUSDZImportKit`
+- Owning repository: `/Users/jvcleave/Documents/WORK_IN_PROGRESS/MAC_APPS/MESS/MessUSDZImportKit`
 - Branch and HEAD: main; resolve the implementation commit with `git rev-parse HEAD`
 
 ## Objective

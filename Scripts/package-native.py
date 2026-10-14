@@ -14,8 +14,14 @@ output.mkdir(parents=True, exist_ok=True)
 for name in ['MessUSDNative', 'MessUSDTBB']:
     artifact = output / f'{name}.xcframework'
     if artifact.exists(): raise SystemExit(f'{artifact} exists; move it aside before rebuilding.')
-    universal = cache / 'universal' / f'{name}.framework'
-    shutil.copytree(cache / 'arm64/frameworks' / f'{name}.framework', universal, symlinks=True, dirs_exist_ok=True)
+universal_root = cache / 'universal'
+if universal_root.exists():
+    raise SystemExit(f'{universal_root} exists; move the previous packaging workspace aside before rebuilding.')
+universal_root.mkdir()
+for name in ['MessUSDNative', 'MessUSDTBB']:
+    artifact = output / f'{name}.xcframework'
+    universal = universal_root / f'{name}.framework'
+    shutil.copytree(cache / 'arm64/frameworks' / f'{name}.framework', universal, symlinks=True)
     binary = universal / 'Versions/A' / name
     subprocess.run(['lipo', '-create', str(cache / 'arm64/frameworks' / f'{name}.framework/Versions/A' / name),
         str(cache / 'x86_64/frameworks' / f'{name}.framework/Versions/A' / name), '-output', str(binary)], check=True)

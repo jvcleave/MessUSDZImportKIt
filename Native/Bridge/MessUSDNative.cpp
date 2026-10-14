@@ -1,6 +1,10 @@
 #include "MessUSDNative.h"
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/usd/sdf/attributeSpec.h>
+#include <pxr/usd/sdf/changeBlock.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/stage.h>
 #include <cstdlib>
 #include <cstring>
@@ -30,6 +34,25 @@ MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t ma
             return failure("OpenUSD could not open the USDZ stage.");
         }
         auto layer = stage->Flatten();
+        if (layer) {
+            // This layer is only for authored validation. Model I/O reads the
+            // original file for geometry. Avoid serializing unused bulk defaults,
+            // but retain time samples, UV values and attribute metadata so static
+            // validation and unsupported-animation diagnostics remain authoritative.
+            SdfChangeBlock changes;
+            layer->Traverse(SdfPath::AbsoluteRootPath(), [&layer](const SdfPath &path) {
+                if (!path.IsPrimPath()) return;
+                auto prim = layer->GetPrimAtPath(path);
+                if (!prim || prim->GetTypeName() != TfToken("Mesh")) return;
+                for (const auto &attribute : prim->GetAttributes()) {
+                    const auto &name = attribute->GetName();
+                    if (name == "points" || name == "normals" ||
+                        name == "faceVertexIndices" || name == "faceVertexCounts") {
+                        attribute->ClearDefaultValue();
+                    }
+                }
+            });
+        }
         std::string text;
         if (!layer || !layer->ExportToString(&text) || !errors.IsClean()) {
             errors.Clear();

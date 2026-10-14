@@ -41,6 +41,9 @@ remote binary targets is a separate distribution step; no release has been made.
 Schema resources and third-party licenses are included in the Swift resource bundle.
 `package-native.py` refuses to overwrite existing distribution artifacts. To
 rebuild them, move the existing XCFrameworks aside first; compiler caches can be reused.
+Also move the previous `native/universal` packaging workspace aside in the
+centralized cache. Packaging refuses to overlay its framework symlinks or overwrite
+existing artifacts; pinned source and per-architecture compiler caches are reusable.
 
 ## Example app
 
@@ -145,15 +148,23 @@ it does not promise that a host renderer supports all retained values.
 
 ## Limits
 
-Current bounded limits are 64 MiB source files, 32 MiB composed stage text,
+Current bounded limits are 64 MiB source files, 32 MiB composed validation text,
 4096 nodes, 128 hierarchy levels, 100,000 vertices per mesh and 600,000 indices per mesh part,
 4096-pixel texture dimensions, 32 MiB per encoded texture and 256 MiB total
 decoded geometry/texture data. Cancellation is checked between major stages and
 inside Swift extraction loops; an active OpenUSD composition call completes
 before cancellation can be observed.
 
-This package does not depend on MessScene. Moving MessScene onto this public
-contract is a subsequent integration milestone.
+Validation text omits default Mesh point, normal and topology arrays, which are
+read directly from the original USDZ by Model I/O. UV arrays, material bindings,
+attribute metadata and time samples remain available for authored validation.
+This avoids rejecting compact binary stages solely because unused geometry
+arrays expand into large text. The source file is unchanged, and geometry still
+passes the same validation and payload limits.
+
+This package does not depend on MessScene. In the MESS workspace, MessScene's
+host adapter converts these values into scene resources and reports its own
+material substitutions alongside the package's import issues.
 
 ## Verification
 
