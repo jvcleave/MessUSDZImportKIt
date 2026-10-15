@@ -1,5 +1,8 @@
 # MessUSDZImportKit
 
+- Prefer small, focused Swift files over large monolithic files.
+- When implementing a new feature, plan the file structure before writing the
+  implementation.
 - This standalone package owns local, static USDZ extraction into CPU values. It must not depend on MessScene, MESS, SwiftUI or Metal.
 - Native USD composition uses the bundled OpenUSD bridge. Do not invoke system USD tools or load their private libraries.
 - Model I/O objects stay inside the geometry worker. Public import results are immutable Sendable values.
