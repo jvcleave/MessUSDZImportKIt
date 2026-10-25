@@ -112,7 +112,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
 				LastSwiftUpdateCheck = 1600;
-				LastUpgradeCheck = 2700;
+				LastUpgradeCheck = 2710;
 			};
 			buildConfigurationList = 6194DE0CACA5B5A86EDABA07 /* Build configuration list for PBXProject "USDZImportExample" */;
 			compatibilityVersion = "Xcode 3.2";
