@@ -33,6 +33,125 @@ private actor FixtureFiles: USDZFileAccess
 
 struct USDZImporterTests
 {
+    @Test func stagePrimBudgetCountsOpenAncestorsAndAcceptsExactLimit() async throws
+    {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZPrimBudget-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("stage.usda")
+        try Data("""
+        #usda 1.0
+        (metersPerUnit = 1
+        upAxis = "Y")
+        def Xform "Root" {
+            def Xform "Child" {
+            }
+        }
+        """.utf8).write(to: source)
+        let reader = USDStageReader()
+        let geometry = directory.appendingPathComponent("pose.usdc")
+        do
+        {
+            _ = try await reader.read(sourceURL: source, geometryURL: geometry, limits: USDZImportLimits(maximumStagePrims: 1))
+            Issue.record("The child must count while its parent is still being parsed")
+        }
+        catch USDZImportError.capacityExceeded {}
+        _ = try await reader.read(sourceURL: source, geometryURL: geometry, limits: USDZImportLimits(maximumStagePrims: 2))
+    }
+
+    @Test func generatesFlatNormalsForSmallOpposingFacesAndPreservesCornerAttributes() throws
+    {
+        let positions: [SIMD3<Float>] = [.zero, SIMD3(0.0001, 0, 0), SIMD3(0, 0.0001, 0), SIMD3(0, -0.0001, 0)]
+        let coordinates: [SIMD2<Float>] = [.zero, SIMD2(1, 0), SIMD2(0, 1), SIMD2(1, 1)]
+        let colors: [SIMD4<Float>] = [SIMD4(1, 0, 0, 1), SIMD4(0, 1, 0, 0.5), SIMD4(0, 0, 1, 0.25), SIMD4(1, 1, 1, 0)]
+        let indices: [UInt32] = [0, 1, 2, 0, 1, 3]
+        let mesh = try USDFlatMeshBuilder.makeMesh(positions: positions, triangleIndices: indices, textureCoordinates: coordinates, colors: colors, maximumVertexCount: 6, maximumDecodedBytes: 360, name: "Opposing faces")
+        #expect(mesh.normals == [SIMD3(0, 0, 1), SIMD3(0, 0, 1), SIMD3(0, 0, 1), SIMD3(0, 0, -1), SIMD3(0, 0, -1), SIMD3(0, 0, -1)])
+        #expect(mesh.triangleIndices == [0, 1, 2, 3, 4, 5])
+        #expect(mesh.positions == indices.map { positions[Int($0)] })
+        #expect(mesh.textureCoordinates == indices.map { coordinates[Int($0)] })
+        #expect(mesh.colors == indices.map { colors[Int($0)] })
+    }
+
+    @Test func flatNormalsRejectDegenerateFacesAndBoundExpandedVertices() throws
+    {
+        let positions: [SIMD3<Float>] = [.zero, SIMD3(1, 0, 0), SIMD3(0, 1, 0)]
+        do
+        {
+            _ = try USDFlatMeshBuilder.makeMesh(positions: positions, triangleIndices: [0, 1, 0], textureCoordinates: nil, colors: nil, maximumVertexCount: 3, maximumDecodedBytes: 108, name: "Degenerate face")
+            Issue.record("A zero-area face has no geometric normal")
+        }
+        catch let error as USDZImportError
+        {
+            guard case .invalidGeometry = error else { throw error }
+        }
+        do
+        {
+            _ = try USDFlatMeshBuilder.makeMesh(positions: positions, triangleIndices: [0, 1, 2, 0, 2, 1], textureCoordinates: nil, colors: nil, maximumVertexCount: 5, maximumDecodedBytes: 216, name: "Expanded faces")
+            Issue.record("Generated corner vertices must respect the mesh admission limit")
+        }
+        catch let error as USDZImportError
+        {
+            guard case .capacityExceeded = error else { throw error }
+        }
+    }
+
+    @Test func preservesExportedMapColorsOpacityUnlitAndSampler() async throws
+    {
+        let url = try #require(Bundle.module.url(forResource: "map-appearance", withExtension: "usdz", subdirectory: "Fixtures"))
+        let result = try await USDZImporter(fileAccess: FixtureFiles(), limits: .maps).importFile(url)
+        #expect(result.completeness == .complete && result.triangleCount == 2)
+        let material = try #require(result.materials.first)
+        #expect(material.isUnlit && material.usesVertexColors && material.usesVertexOpacity)
+        #expect(material.baseColor == .zero && material.emission == SIMD3<Float>(repeating: 1))
+        #expect(material.sourceColorFactor == SIMD4<Float>(0.8, 0.6, 0.4, 0.7))
+        let binding = try #require(material.maps["emissiveColor"])
+        #expect(binding.wrap == "repeat" && binding.wrapT == "mirror" && binding.generatesMipmaps == false)
+        #expect(binding.scale == SIMD4<Float>(0.8, 0.6, 0.4, 0.7) && binding.scalesVertexColors)
+        let mesh = try #require(result.nodes.flatMap(\.parts).first?.geometry)
+        let colors = try #require(mesh.colors)
+        #expect(Set(colors) == Set([SIMD4<Float>(0.25, 0.5, 0.5, 0.75)]))
+        #expect(result.images[binding.archivePath]?.rgba8Data.count == 6 * 4 * 4)
+        let metadata = try #require(result.exportMetadataJSON)
+        let object = try #require(JSONSerialization.jsonObject(with: metadata) as? [String: Any])
+        #expect(object["formatVersion"] as? Int == 1 && object["sourceTriangleCount"] as? Int == 2)
+
+        for limits in [USDZImportLimits(maximumSourceBytes: 100), USDZImportLimits(maximumDecodedBytes: 300), USDZImportLimits(maximumVerticesPerMesh: 3), USDZImportLimits(maximumTextureDimension: 4), USDZImportLimits(maximumIndicesPerPart: 3), USDZImportLimits(maximumStagePrims: 1)]
+        {
+            do
+            {
+                _ = try await USDZImporter(fileAccess: FixtureFiles(), limits: limits).importFile(url)
+                Issue.record("Map admission must fail instead of substituting materials or dropping geometry")
+            }
+            catch let failure as USDZImportFailure
+            {
+                guard case .capacityExceeded = failure.reason else { Issue.record("Expected capacity failure: \(failure.reason)"); continue }
+            }
+        }
+    }
+
+    @Test func preservesSpecularColorsAndConvertsGlossinessReaderMath() async throws
+    {
+        let url = try #require(Bundle.module.url(forResource: "specular", withExtension: "usdz", subdirectory: "Fixtures"))
+        let result = try await USDZImporter(fileAccess: FixtureFiles()).importFile(url)
+        #expect(result.completeness == .complete)
+        let constant = try #require(result.materials.first { $0.name == "ConstantSpecular" })
+        #expect(constant.specularColor == SIMD3<Float>(0.16, 0.04, 0.01))
+        #expect(constant.metallic == 0)
+        #expect(constant.roughness == 0.25)
+        let textured = try #require(result.materials.first { $0.name == "TexturedSpecular" })
+        #expect(textured.specularColor == SIMD3<Float>(repeating: 1))
+        let gloss = try #require(textured.maps["roughness"])
+        #expect(gloss.scale == SIMD4<Float>(-0.5, -0.5, -0.5, -1))
+        #expect(gloss.bias == SIMD4<Float>(0.9, 0.9, 0.9, 1))
+        #expect(gloss.channel == "r")
+        #expect(textured.maps["specularColor"]?.channel == "rgb")
+        #expect(result.images["sample.png"]?.rgba8Data == Data([64, 128, 192, 255]))
+        let metallic = try #require(result.materials.first { $0.name == "Metallic" })
+        #expect(metallic.specularColor == nil)
+        #expect(metallic.metallic == 0.7)
+    }
+
     @Test func bakesStartPoseWithoutChangingSourceOrKeepingWorkspace() async throws
     {
         let url = try #require(Bundle.module.url(forResource: "posed-skinning", withExtension: "usdz", subdirectory: "Fixtures"))
@@ -144,6 +263,18 @@ struct USDZImporterTests
         #expect(abs(result.bounds.maximum.x - 15) < 0.0001)
         let nodeIDs = Set(result.nodes.map(\.id))
         #expect(result.nodes.compactMap(\.parentID).allSatisfy { nodeIDs.contains($0) })
+    }
+
+    @Test func texturePixelOmissionRetainsBindingsWithoutDecodingCorruptImage() async throws
+    {
+        let url = try #require(Bundle.module.url(forResource: "mixed", withExtension: "usdz", subdirectory: "Fixtures"))
+        let result = try await USDZImporter(fileAccess: FixtureFiles()).importFile(url, loadTextureImages: false)
+        #expect(result.images.isEmpty)
+        let material = try #require(result.materials.first { $0.path == "/Root/Materials/Broken" })
+        #expect(material.maps["diffuseColor"]?.archivePath == "textures/broken.png")
+        #expect(result.nodes.flatMap(\.parts).contains { $0.materialPath == material.path })
+        #expect(result.issues.contains { $0.stage == .textures } == false)
+        #expect(result.issues.contains { $0.sourcePath == "/Root/Skinned" && $0.disposition == .meshSkipped })
     }
 
     @Test func noUsableGeometryFailsAndRetainsIssues() async throws

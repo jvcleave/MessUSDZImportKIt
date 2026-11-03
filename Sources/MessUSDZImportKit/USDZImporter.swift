@@ -1,26 +1,32 @@
 import Foundation
+import simd
 import ZIPFoundation
 
 /// Coordinates CPU import work on worker actors. Callers provide a stable, accessible local file and own its lifetime.
 public actor USDZImporter
 {
     private let fileAccess: any USDZFileAccess
+    private let limits: USDZImportLimits
     private let reader = USDStageReader()
     private let extractor = USDGeometryExtractor()
 
-    public init(fileAccess: any USDZFileAccess)
+    public init(fileAccess: any USDZFileAccess, limits: USDZImportLimits = .standard)
     {
         self.fileAccess = fileAccess
+        self.limits = limits
     }
 
-    public func importFile(_ sourceURL: URL, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
+    /// When texture pixels are omitted, authored material/map metadata remains
+    /// available and images is empty. Hosts must omit image-map rendering too.
+    public func importFile(_ sourceURL: URL, loadTextureImages: Bool = true, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
     {
         do
         {
+            guard limits.isValid else { throw USDZImportError.capacityExceeded }
             try Task.checkCancellation()
             return try await fileAccess.withTemporaryDirectory
             { directory in
-                try await self.importFile(sourceURL, geometryURL: directory.appendingPathComponent("pose.usdc"), progress: progress)
+                try await self.importFile(sourceURL, geometryURL: directory.appendingPathComponent("pose.usdc"), loadTextureImages: loadTextureImages, progress: progress)
             }
         }
         catch is CancellationError { throw CancellationError() }
@@ -28,7 +34,7 @@ public actor USDZImporter
         catch { throw USDZImportFailure(stage: .reading, reason: .operationFailed(error.localizedDescription), issues: []) }
     }
 
-    private func importFile(_ sourceURL: URL, geometryURL: URL, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
+    private func importFile(_ sourceURL: URL, geometryURL: URL, loadTextureImages: Bool, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
     {
         var stage = USDZImportStage.reading
         var issues: [USDZImportIssue] = []
@@ -38,19 +44,19 @@ public actor USDZImporter
             await progress(stage)
             guard sourceURL.isFileURL, sourceURL.pathExtension.lowercased() == "usdz"
             else { throw USDZImportError.unsupportedExtension }
-            let data = try await fileAccess.readData(sourceURL, maximumBytes: 64 * 1024 * 1024)
-            guard data.count <= 64 * 1024 * 1024 else { throw USDZImportError.capacityExceeded }
+            let data = try await fileAccess.readData(sourceURL, maximumBytes: limits.maximumSourceBytes)
+            guard data.count <= limits.maximumSourceBytes else { throw USDZImportError.capacityExceeded }
             let archive: Archive
             do { archive = try Archive(data: data, accessMode: .read) }
             catch { throw USDZImportError.invalidArchive }
             try Task.checkCancellation()
             stage = .stage
             await progress(stage)
-            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL)
+            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits)
             issues = description.issues
             stage = .geometry
             await progress(stage)
-            let extraction = try await extractor.extractManagedModel(sourceURL: description.geometryURL, description: description)
+            let extraction = try await extractor.extractManagedModel(sourceURL: description.geometryURL, description: description, limits: limits)
             issues += extraction.issues
             for mesh in description.meshes.values.sorted(by: { $0.path < $1.path }) where mesh.skipReason == nil && extraction.observedMeshPaths.contains(mesh.path) == false
             {
@@ -71,7 +77,7 @@ public actor USDZImporter
             var byteCount = extraction.geometryByteCount
             var materials = description.materials
             var unresolvedMaterials = description.unresolvedMaterials
-            for material in description.materials.values.sorted(by: { $0.path < $1.path })
+            for material in description.materials.values.sorted(by: { $0.path < $1.path }) where loadTextureImages
             {
                 try Task.checkCancellation()
                 do
@@ -80,7 +86,7 @@ public actor USDZImporter
                     {
                         if let reason = failedImages[binding.archivePath] { throw reason }
                         let image: USDZImage
-                        do { image = try USDImageDecoder.decode(binding.archivePath, archive: archive) }
+                        do { image = try USDImageDecoder.decode(binding.archivePath, archive: archive, limits: limits, remainingBytes: limits.maximumDecodedBytes - byteCount) }
                         catch is CancellationError { throw CancellationError() }
                         catch
                         {
@@ -90,7 +96,7 @@ public actor USDZImporter
                             throw reason
                         }
                         byteCount += image.rgba8Data.count
-                        guard byteCount <= 256 * 1024 * 1024 else { throw USDZImportError.capacityExceeded }
+                        guard byteCount <= limits.maximumDecodedBytes else { throw USDZImportError.capacityExceeded }
                         images[binding.archivePath] = image
                     }
                 }
@@ -134,7 +140,22 @@ public actor USDZImporter
                     }
                     if let path = materialPath
                     {
-                        if let material = materials[path], material.maps.isEmpty == false, part.geometry.textureCoordinates == nil
+                        if let material = materials[path]
+                        {
+                            for binding in material.maps.values
+                            {
+                                guard let expected = binding.constantVertexColor else { continue }
+                                guard let colors = part.geometry.colors,
+                                      colors.allSatisfy({ color in binding.channel == "a" ? abs(color.w - expected.w) < 0.00001 : simd_distance(SIMD3(color.x, color.y, color.z), SIMD3(expected.x, expected.y, expected.z)) < 0.00001 })
+                                else { throw USDZImportError.unsupportedContent("constant texture tint disagrees with source vertex colors") }
+                            }
+                        }
+                        if let material = materials[path], material.usesVertexColors || material.usesVertexOpacity, part.geometry.colors == nil
+                        {
+                            materialPath = nil
+                            issues.append(USDZImportIssue(stage: .validating, sourcePath: meshPath, disposition: .materialUnresolved, reason: .unsupportedContent("native mesh has no required vertex colors or opacity")))
+                        }
+                        else if let material = materials[path], material.maps.isEmpty == false, part.geometry.textureCoordinates == nil
                         {
                             materialPath = nil
                             issues.append(USDZImportIssue(stage: .validating, sourcePath: meshPath, disposition: .materialUnresolved, reason: .unsupportedContent("native mesh has no UV coordinates")))
@@ -156,6 +177,7 @@ public actor USDZImporter
                 title: description.title,
                 author: description.author,
                 license: description.license,
+                exportMetadataJSON: description.exportMetadataJSON,
                 sourceMetadata: description.metadata,
                 nodes: nodes,
                 materials: materials.values.sorted { $0.path < $1.path },

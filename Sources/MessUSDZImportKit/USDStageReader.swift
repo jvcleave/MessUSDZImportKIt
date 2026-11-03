@@ -9,6 +9,10 @@ public struct USDZTextureBinding: Sendable
     public let channel: String
     public let colorSpace: String
     public let wrap: String
+    public let wrapT: String
+    public let generatesMipmaps: Bool
+    public let constantVertexColor: SIMD4<Float>?
+    public let scalesVertexColors: Bool
     public let scale: SIMD4<Float>
     public let bias: SIMD4<Float>
     public let uvSet: String
@@ -18,8 +22,15 @@ public struct USDZMaterial: Sendable
 {
     public let path: String
     public let name: String
+    public let isUnlit: Bool
+    public let usesVertexColors: Bool
+    public let usesVertexOpacity: Bool
+    /// Original material factor when an exporter separates it from texture scale.
+    public let sourceColorFactor: SIMD4<Float>?
     public let baseColor: SIMD3<Float>
     public let metallic: Float
+    /// RGB normal-incidence reflectance; nil selects the metallic workflow.
+    public let specularColor: SIMD3<Float>?
     public let roughness: Float
     public let opacity: Float
     public let opacityThreshold: Float
@@ -47,6 +58,7 @@ struct USDStageDescription: Sendable
     let title: String?
     let author: String?
     let license: String?
+    let exportMetadataJSON: Data?
 
     func meshPath(_ nativePath: String) -> String?
     {
@@ -235,13 +247,14 @@ actor USDStageReader
 
     func read(
         sourceURL: URL,
-        geometryURL: URL
+        geometryURL: URL,
+        limits: USDZImportLimits
     ) async throws -> USDStageDescription
     {
         try Task.checkCancellation()
         guard let resourceURL = Bundle.module.url(forResource: "USDResources", withExtension: nil)
         else { throw USDZImportError.nativeReaderFailure("Bundled USD schema resources are missing.") }
-        let result = MUSDPrepare(sourceURL.path, resourceURL.path, geometryURL.path, 32 * 1024 * 1024, 256 * 1024 * 1024)
+        let result = MUSDPrepare(sourceURL.path, resourceURL.path, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes)
         defer { MUSDRelease(result) }
         if let error = result.error { throw USDZImportError.nativeReaderFailure(String(cString: error)) }
         guard let bytes = result.data else { throw USDZImportError.nativeReaderFailure("The native reader returned no data.") }
@@ -252,6 +265,7 @@ actor USDStageReader
         var stage: [String: Value] = [:]
         var provenance: [String: Value] = [:]
         var prims: [String: Prim] = [:]
+        var primCount = 0
 
         func value(_ token: Token) throws -> Value
         {
@@ -314,8 +328,12 @@ actor USDStageReader
             depth: Int
         ) throws
         {
-            guard depth < 128, prims.count < 8192
-            else { throw USDZImportError.capacityExceeded }
+            guard depth < 128 else { throw USDZImportError.capacityExceeded }
+            if path.isEmpty == false
+            {
+                guard primCount < limits.maximumStagePrims else { throw USDZImportError.capacityExceeded }
+                primCount += 1
+            }
             var properties: [String: Value] = [:]
             while let token = try lexer.next(skipNewlines: true)
             {
@@ -420,7 +438,17 @@ actor USDStageReader
             default: throw USDZImportError.unsupportedContent("USD up axis")
         }
 
-        func texture(_ connection: String) throws -> USDZTextureBinding
+        func primvar(_ connection: String, type: String) -> String?
+        {
+            guard let separator = connection.range(of: ".outputs:"),
+                  String(connection[separator.upperBound...]) == "result",
+                  let reader = prims[String(connection[..<separator.lowerBound])],
+                  Self.text(reader.properties["info:id"]) == "UsdPrimvarReader_" + type
+            else { return nil }
+            return Self.text(reader.properties["inputs:varname"])
+        }
+
+        func texture(_ connection: String, vertexFactor: SIMD4<Float>?) throws -> USDZTextureBinding
         {
             guard let separator = connection.range(of: ".outputs:")
             else { throw USDZImportError.unsupportedContent("USD texture connection") }
@@ -448,17 +476,35 @@ actor USDStageReader
             else { throw USDZImportError.invalidTexture(archivePath) }
             let wrapS = Self.text(reader.properties["inputs:wrapS"]) ?? "repeat"
             let wrapT = Self.text(reader.properties["inputs:wrapT"]) ?? "repeat"
-            guard wrapS == wrapT, ["repeat", "clamp", "mirror"].contains(wrapS)
+            guard ["repeat", "clamp", "mirror"].contains(wrapS), ["repeat", "clamp", "mirror"].contains(wrapT)
             else { throw USDZImportError.unsupportedContent("USD texture wrap") }
             let colorSpace = Self.text(reader.properties["inputs:sourceColorSpace"]) ?? "auto"
             guard ["auto", "sRGB", "raw"].contains(colorSpace)
             else { throw USDZImportError.unsupportedContent("USD texture color space") }
+            var scale = try Self.vector4(reader.properties["inputs:scale"], defaultValue: SIMD4<Float>(repeating: 1))
+            guard reader.properties["inputs:scale.connect"] == nil, reader.properties["inputs:bias.connect"] == nil
+            else { throw USDZImportError.unsupportedContent("dynamic texture scale or bias") }
+            var constantVertexColor: SIMD4<Float>?
+            if reader.properties["messEarthKit:vertexColorScale"] != nil
+            {
+                let tint = try Self.vector4(reader.properties["messEarthKit:vertexColorScale"], defaultValue: SIMD4(repeating: 1))
+                guard let vertexFactor, (0 ..< 4).allSatisfy({ tint[$0].isFinite && tint[$0] >= 0 && abs(scale[$0] - vertexFactor[$0] * tint[$0]) < 0.00001 })
+                else { throw USDZImportError.unsupportedContent("constant vertex tint factor") }
+                scale = vertexFactor
+                constantVertexColor = tint
+            }
+            let mipmap = Self.text(reader.properties["messEarthKit:mipmap"]) ?? "linear"
+            guard mipmap == "linear" || mipmap == "none" else { throw USDZImportError.unsupportedContent("texture mipmap sampling") }
             return USDZTextureBinding(
                 archivePath: archivePath,
                 channel: channel,
                 colorSpace: colorSpace,
                 wrap: wrapS,
-                scale: try Self.vector4(reader.properties["inputs:scale"], defaultValue: SIMD4<Float>(repeating: 1)),
+                wrapT: wrapT,
+                generatesMipmaps: mipmap == "linear",
+                constantVertexColor: constantVertexColor,
+                scalesVertexColors: constantVertexColor != nil,
+                scale: scale,
                 bias: try Self.vector4(reader.properties["inputs:bias"], defaultValue: .zero),
                 uvSet: uvSet
             )
@@ -480,14 +526,27 @@ actor USDStageReader
                 else { throw USDZImportError.unsupportedContent("surface shader is not supported UsdPreviewSurface") }
                 if shader.properties.keys.contains(where: { $0.hasSuffix(".timeSamples") })
                 { throw USDZImportError.unsupportedContent("animated material inputs") }
-                if try Self.number(shader.properties["inputs:useSpecularWorkflow"], defaultValue: 0) != 0
-                { throw USDZImportError.unsupportedContent("specular material workflow") }
+                let workflow = try Self.number(shader.properties["inputs:useSpecularWorkflow"], defaultValue: 0)
+                guard workflow == 0 || workflow == 1
+                else { throw USDZImportError.unsupportedContent("specular workflow selector") }
+                let usesSpecular = workflow == 1
+                let isUnlit = try Self.number(shader.properties["messEarthKit:unlit"], defaultValue: 0) != 0
+                let hasVertexFactor = shader.properties["messEarthKit:baseColorFactor"] != nil
+                let vertexFactor = try Self.vector4(shader.properties["messEarthKit:baseColorFactor"], defaultValue: SIMD4(repeating: 1))
+                guard (0 ..< 4).allSatisfy({ vertexFactor[$0].isFinite && vertexFactor[$0] >= 0 }), vertexFactor.w <= 1
+                else { throw USDZImportError.unsupportedContent("vertex color material factor") }
+                var usesColors = false, usesOpacity = false
+                var diffusePrimvar = false, emissionPrimvar = false
+                let hasGlossiness = shader.properties["inputs:glossiness"] != nil || shader.properties["inputs:glossiness.connect"] != nil
+                let hasRoughness = shader.properties["inputs:roughness"] != nil || shader.properties["inputs:roughness.connect"] != nil
+                guard hasGlossiness == false || (usesSpecular && hasRoughness == false)
+                else { throw USDZImportError.unsupportedContent("ambiguous roughness and glossiness inputs") }
                 if try Self.number(shader.properties["inputs:clearcoat"], defaultValue: 0) != 0
                 { throw USDZImportError.unsupportedContent("clearcoat") }
                 if shader.properties["inputs:displacement.connect"] != nil
                 { throw USDZImportError.unsupportedContent("material displacement") }
                 var maps: [String: USDZTextureBinding] = [:]
-                let supportedInputs = ["diffuseColor", "metallic", "roughness", "normal", "occlusion", "opacity", "emissiveColor"]
+                let supportedInputs = ["diffuseColor", "metallic", "specularColor", "roughness", "glossiness", "normal", "occlusion", "opacity", "emissiveColor"]
                 for key in shader.properties.keys.sorted() where key.hasSuffix(".connect")
                 {
                     guard supportedInputs.contains(where: { key == "inputs:" + $0 + ".connect" }),
@@ -496,10 +555,52 @@ actor USDStageReader
                 }
                 for input in supportedInputs
                 {
+                    if input == "metallic" && usesSpecular { continue }
+                    if input == "specularColor" && usesSpecular == false { continue }
                     if case let .path(connection)? = shader.properties["inputs:" + input + ".connect"]
-                    { maps[input] = try texture(connection) }
+                    {
+                        if input == "diffuseColor" || (input == "emissiveColor" && isUnlit), let variable = primvar(connection, type: "float3"),
+                           variable == "displayColor" || (variable == "earthDiffuseColor" && hasVertexFactor)
+                        {
+                            usesColors = true
+                            if input == "diffuseColor" { diffusePrimvar = true } else { emissionPrimvar = true }
+                        }
+                        else if input == "opacity", let variable = primvar(connection, type: "float"),
+                                variable == "displayOpacity" || (variable == "earthOpacity" && hasVertexFactor)
+                        { usesOpacity = true }
+                        else
+                        {
+                            let binding = try texture(connection, vertexFactor: hasVertexFactor ? vertexFactor : nil)
+                            if binding.scalesVertexColors
+                            {
+                                if input == "opacity" { usesOpacity = true }
+                                else if input == "diffuseColor" || (input == "emissiveColor" && isUnlit) { usesColors = true }
+                                else { throw USDZImportError.unsupportedContent("vertex scaling on a non-color texture input") }
+                            }
+                            maps[input] = binding
+                        }
+                    }
+                }
+                // Some USD exporters author glossiness for specular surfaces.
+                // Preserve the reader's channel/math while expressing 1 - gloss.
+                if let gloss = maps.removeValue(forKey: "glossiness")
+                {
+                    maps["roughness"] = USDZTextureBinding(
+                        archivePath: gloss.archivePath,
+                        channel: gloss.channel,
+                        colorSpace: gloss.colorSpace,
+                        wrap: gloss.wrap,
+                        wrapT: gloss.wrapT,
+                        generatesMipmaps: gloss.generatesMipmaps,
+                        constantVertexColor: nil,
+                        scalesVertexColors: false,
+                        scale: -gloss.scale,
+                        bias: SIMD4<Float>(repeating: 1) - gloss.bias,
+                        uvSet: gloss.uvSet
+                    )
                 }
                 guard maps["diffuseColor"]?.channel == nil || maps["diffuseColor"]?.channel == "rgb",
+                      maps["specularColor"]?.channel == nil || maps["specularColor"]?.channel == "rgb",
                       maps["normal"]?.channel == nil || maps["normal"]?.channel == "rgb",
                       maps["emissiveColor"]?.channel == nil || maps["emissiveColor"]?.channel == "rgb"
                 else { throw USDZImportError.unsupportedContent("texture output channel does not match the material input") }
@@ -509,19 +610,39 @@ actor USDStageReader
                 else { throw USDZImportError.unsupportedContent("constant occlusion or index of refraction") }
                 // Connected shader inputs replace their authored fallback value.
                 // Texture-reader scale/bias is the authored multiplicative math.
-                let base = maps["diffuseColor"] == nil
+                let base = diffusePrimvar ? SIMD3(vertexFactor.x, vertexFactor.y, vertexFactor.z) : maps["diffuseColor"] == nil
                     ? try Self.vector3(shader.properties["inputs:diffuseColor"], defaultValue: SIMD3<Float>(repeating: 0.18))
                     : SIMD3<Float>(repeating: 1)
-                let emission = maps["emissiveColor"] == nil
+                let emission = emissionPrimvar ? SIMD3(vertexFactor.x, vertexFactor.y, vertexFactor.z) : maps["emissiveColor"] == nil
                     ? try Self.vector3(shader.properties["inputs:emissiveColor"], defaultValue: .zero)
                     : SIMD3<Float>(repeating: 1)
+                let specularColor: SIMD3<Float>? = usesSpecular
+                    ? (maps["specularColor"] == nil
+                        ? try Self.vector3(shader.properties["inputs:specularColor"], defaultValue: .zero)
+                        : SIMD3<Float>(repeating: 1))
+                    : nil
+                let roughness: Float
+                if maps["roughness"] != nil { roughness = 1 }
+                else if hasGlossiness { roughness = 1 - Float(try Self.number(shader.properties["inputs:glossiness"], defaultValue: 0.5)) }
+                else { roughness = Float(try Self.number(shader.properties["inputs:roughness"], defaultValue: 0.5)) }
+                if isUnlit
+                {
+                    guard usesSpecular, specularColor == .zero, maps["specularColor"] == nil,
+                          base == .zero, maps["diffuseColor"] == nil, diffusePrimvar == false
+                    else { throw USDZImportError.unsupportedContent("unlit marker requires zero diffuse and specular response") }
+                }
                 let material = USDZMaterial(
                     path: prim.path,
                     name: String(prim.path.split(separator: "/").last ?? ""),
+                    isUnlit: isUnlit,
+                    usesVertexColors: usesColors,
+                    usesVertexOpacity: usesOpacity,
+                    sourceColorFactor: hasVertexFactor ? vertexFactor : nil,
                     baseColor: base,
-                    metallic: maps["metallic"] == nil ? Float(try Self.number(shader.properties["inputs:metallic"], defaultValue: 0)) : 1,
-                    roughness: maps["roughness"] == nil ? Float(try Self.number(shader.properties["inputs:roughness"], defaultValue: 0.5)) : 1,
-                    opacity: maps["opacity"] == nil ? Float(try Self.number(shader.properties["inputs:opacity"], defaultValue: 1)) : 1,
+                    metallic: usesSpecular ? 0 : (maps["metallic"] == nil ? Float(try Self.number(shader.properties["inputs:metallic"], defaultValue: 0)) : 1),
+                    specularColor: specularColor,
+                    roughness: roughness,
+                    opacity: usesOpacity && maps["opacity"] == nil ? vertexFactor.w : (maps["opacity"] == nil ? Float(try Self.number(shader.properties["inputs:opacity"], defaultValue: 1)) : 1),
                     opacityThreshold: Float(try Self.number(shader.properties["inputs:opacityThreshold"], defaultValue: 0)),
                     emission: emission,
                     maps: maps
@@ -529,6 +650,8 @@ actor USDStageReader
                 guard [material.metallic, material.roughness, material.opacity, material.opacityThreshold].allSatisfy({ (0 ... 1).contains($0) }),
                       [material.baseColor.x, material.baseColor.y, material.baseColor.z, material.emission.x, material.emission.y, material.emission.z].allSatisfy({ $0.isFinite && $0 >= 0 })
                 else { throw USDZImportError.unsupportedContent("material factors") }
+                if let specularColor, (0 ..< 3).contains(where: { (0 ... 1).contains(specularColor[$0]) == false })
+                { throw USDZImportError.unsupportedContent("specular color factors") }
                 if Set(material.maps.values.map { $0.uvSet }).count > 1
                 { throw USDZImportError.unsupportedContent("multiple material UV sets") }
                 materials[prim.path] = material
@@ -636,6 +759,12 @@ actor USDStageReader
             }
             meshes[prim.path] = USDMeshDescription(path: prim.path, isDoubleSided: doubleSided, materialPaths: materialPaths.sorted(), skipReason: skipReason, bindingIssue: bindingIssue)
         }
+        var exportMetadata: Data?
+        if let encoded = Self.text(provenance["messEarthKitExport"])
+        {
+            guard encoded.utf8.count <= 2 * 1024 * 1024, let data = Data(base64Encoded: encoded), data.count <= 1024 * 1024 else { throw USDZImportError.unsupportedContent("export metadata") }
+            exportMetadata = data
+        }
         return USDStageDescription(
             geometryURL: bakedPaths.isEmpty ? sourceURL : geometryURL,
             metadata: USDZSourceMetadata(metersPerUnit: unit, upAxis: axis, sampleTime: start / rate),
@@ -645,7 +774,8 @@ actor USDStageReader
             issues: issues,
             title: Self.text(provenance["title"]),
             author: Self.text(provenance["author"]),
-            license: Self.text(provenance["copyright"])
+            license: Self.text(provenance["copyright"]),
+            exportMetadataJSON: exportMetadata
         )
     }
 

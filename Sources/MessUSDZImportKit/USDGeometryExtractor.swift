@@ -7,14 +7,12 @@ import simd
 /// stages the source through its host file-access adapter before entering this boundary.
 actor USDGeometryExtractor
 {
-    private static let maximumNodeCount = 4096
-    private static let maximumDecodedByteCount = 256 * 1024 * 1024
-
     init() {}
 
     func extractManagedModel(
         sourceURL: URL,
-        description: USDStageDescription
+        description: USDStageDescription,
+        limits: USDZImportLimits
     ) async throws -> USDGeometryExtraction
     {
         try Task.checkCancellation()
@@ -62,7 +60,7 @@ actor USDGeometryExtractor
         ) throws
         {
             try Task.checkCancellation()
-            guard nodes.count < Self.maximumNodeCount, depth < 128
+            guard nodes.count < limits.maximumNodes, depth < 128
             else { throw USDZImportError.capacityExceeded }
             // Reading the native path assigns names to unnamed objects before
             // their display name is copied. This is not necessarily a USD prim path.
@@ -135,11 +133,31 @@ actor USDGeometryExtractor
                     {
                         do
                         {
-                            guard (3 ... USDZMesh.maximumVertexCount).contains(mesh.vertexCount),
+                            guard mesh.vertexCount <= limits.maximumVerticesPerMesh else { throw USDZImportError.capacityExceeded }
+                            guard mesh.vertexCount >= 3,
                                   let submeshes = mesh.submeshes as? [MDLSubmesh], submeshes.isEmpty == false
                             else { throw USDZImportError.invalidGeometry(mesh.name) }
                             let positions = try Self.readVectors(mesh: mesh, name: MDLVertexAttributePosition)
-                            let normals = try Self.readVectors(mesh: mesh, name: MDLVertexAttributeNormal)
+                            let normals: [SIMD3<Float>]?
+                            if mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeNormal, as: .float3) != nil
+                            { normals = try Self.readVectors(mesh: mesh, name: MDLVertexAttributeNormal) }
+                            else { normals = nil }
+                            var colors: [SIMD4<Float>]?
+                            if let attribute = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeColor, as: .float4)
+                            {
+                                guard Self.attributeIsValid(attribute: attribute, count: mesh.vertexCount, componentCount: 4) else { throw USDZImportError.invalidGeometry(mesh.name) }
+                                var values: [SIMD4<Float>] = []
+                                values.reserveCapacity(mesh.vertexCount)
+                                for vertex in 0 ..< mesh.vertexCount
+                                {
+                                    if vertex.isMultiple(of: 1024) { try Task.checkCancellation() }
+                                    let p = attribute.dataStart.advanced(by: vertex * attribute.stride)
+                                    let color = SIMD4<Float>(p.loadUnaligned(as: Float.self), p.loadUnaligned(fromByteOffset: 4, as: Float.self), p.loadUnaligned(fromByteOffset: 8, as: Float.self), p.loadUnaligned(fromByteOffset: 12, as: Float.self))
+                                    guard (0 ..< 4).allSatisfy({ color[$0].isFinite && color[$0] >= 0 }) else { throw USDZImportError.invalidGeometry(mesh.name) }
+                                    values.append(color)
+                                }
+                                colors = values
+                            }
                             var coordinates: [SIMD2<Float>]?
                             if let attribute = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate, as: .float2)
                             {
@@ -168,16 +186,35 @@ actor USDGeometryExtractor
                                 else { throw USDZImportError.invalidGeometry(mesh.name) }
                                 normalizedPositions.append(converted)
                             }
+                            var generatedVertexCount = 0
                             for submesh in submeshes
                             {
                                 try Task.checkCancellation()
                                 do
                                 {
-                                    let indices = try Self.readIndices(submesh)
-                                    guard let geometry = USDZMesh(positions: normalizedPositions, normals: normals, triangleIndices: indices, textureCoordinates: coordinates)
-                                    else { throw USDZImportError.invalidGeometry(submesh.name) }
+                                    let indices = try Self.readIndices(submesh, maximumCount: limits.maximumIndicesPerPart)
+                                    let geometry: USDZMesh
+                                    if let normals
+                                    {
+                                        guard let value = USDZMesh(positions: normalizedPositions, normals: normals, triangleIndices: indices, textureCoordinates: coordinates, colors: colors)
+                                        else { throw USDZImportError.invalidGeometry(submesh.name) }
+                                        geometry = value
+                                    }
+                                    else
+                                    {
+                                        geometry = try USDFlatMeshBuilder.makeMesh(
+                                            positions: normalizedPositions,
+                                            triangleIndices: indices,
+                                            textureCoordinates: coordinates,
+                                            colors: colors,
+                                            maximumVertexCount: limits.maximumVerticesPerMesh - generatedVertexCount,
+                                            maximumDecodedBytes: limits.maximumDecodedBytes - geometryByteCount,
+                                            name: submesh.name
+                                        )
+                                        generatedVertexCount += geometry.vertexCount
+                                    }
                                     let byteCount = geometry.byteCount
-                                    guard byteCount <= Self.maximumDecodedByteCount - geometryByteCount
+                                    guard byteCount <= limits.maximumDecodedBytes - geometryByteCount
                                     else { throw USDZImportError.capacityExceeded }
                                     var partMinimum = SIMD3<Float>(repeating: .infinity)
                                     var partMaximum = SIMD3<Float>(repeating: -.infinity)
@@ -289,10 +326,11 @@ actor USDGeometryExtractor
         return (count - 1) * attribute.stride + componentBytes <= attribute.bufferSize
     }
 
-    private static func readIndices(_ submesh: MDLSubmesh) throws -> [UInt32]
+    private static func readIndices(_ submesh: MDLSubmesh, maximumCount: Int) throws -> [UInt32]
     {
+        guard submesh.indexCount <= maximumCount else { throw USDZImportError.capacityExceeded }
         guard submesh.geometryType == .triangles,
-              (3 ... USDZMesh.maximumIndexCount).contains(submesh.indexCount),
+              submesh.indexCount >= 3,
               submesh.indexCount.isMultiple(of: 3)
         else { throw USDZImportError.invalidGeometry(submesh.name) }
         let indexSize: Int

@@ -35,10 +35,11 @@ struct USDZInspect
 {
     static func main() async
     {
-        let importer = USDZImporter(fileAccess: InspectFiles())
+        let maps = CommandLine.arguments.contains("--maps")
+        let importer = USDZImporter(fileAccess: InspectFiles(), limits: maps ? .maps : .standard)
         var failed = false
         var partial = false
-        for argument in CommandLine.arguments.dropFirst()
+        for argument in CommandLine.arguments.dropFirst() where argument != "--maps"
         {
             let url = URL(fileURLWithPath: argument)
             do
@@ -65,7 +66,7 @@ struct USDZInspect
                 print("ERROR \(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
-        if CommandLine.arguments.count == 1 { print("Usage: usdz-inspect <file.usdz> [file.usdz ...]") }
+        if CommandLine.arguments.count == 1 { print("Usage: usdz-inspect [--maps] <file.usdz> [file.usdz ...]") }
         if failed { exit(1) }
         if partial { exit(2) }
     }

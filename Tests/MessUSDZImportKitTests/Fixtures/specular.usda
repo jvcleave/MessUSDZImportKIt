@@ -1,0 +1,104 @@
+#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def Xform "Root" {
+    def Material "ConstantSpecular" {
+        token outputs:surface.connect = </Root/ConstantSpecular/Surface.outputs:surface>
+        def Shader "Surface" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.2, 0.5, 0.8)
+            int inputs:useSpecularWorkflow = 1
+            color3f inputs:specularColor = (0.16, 0.04, 0.01)
+            float inputs:glossiness = 0.75
+            float inputs:metallic = 0.9
+            token outputs:surface
+        }
+    }
+    def Material "TexturedSpecular" {
+        token outputs:surface.connect = </Root/TexturedSpecular/Surface.outputs:surface>
+        def Shader "Surface" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.3, 0.6, 0.9)
+            int inputs:useSpecularWorkflow = 1
+            color3f inputs:specularColor = (0.9, 0.9, 0.9)
+            color3f inputs:specularColor.connect = </Root/TexturedSpecular/Specular.outputs:rgb>
+            float inputs:glossiness.connect = </Root/TexturedSpecular/Gloss.outputs:r>
+            token outputs:surface
+        }
+        def Shader "UV" {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            token inputs:varname = "st"
+            float2 outputs:result
+        }
+        def Shader "Specular" {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @sample.png@
+            float2 inputs:st.connect = </Root/TexturedSpecular/UV.outputs:result>
+            token inputs:sourceColorSpace = "raw"
+            float3 outputs:rgb
+        }
+        def Shader "Gloss" {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @sample.png@
+            float2 inputs:st.connect = </Root/TexturedSpecular/UV.outputs:result>
+            token inputs:sourceColorSpace = "raw"
+            float4 inputs:scale = (0.5, 0.5, 0.5, 1)
+            float4 inputs:bias = (0.1, 0.1, 0.1, 0)
+            float outputs:r
+        }
+    }
+    def Material "Metallic" {
+        token outputs:surface.connect = </Root/Metallic/Surface.outputs:surface>
+        def Shader "Surface" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.8, 0.4, 0.2)
+            int inputs:useSpecularWorkflow = 0
+            color3f inputs:specularColor = (0.9, 0.1, 0.8)
+            float inputs:metallic = 0.7
+            float inputs:roughness = 0.4
+            token outputs:surface
+        }
+    }
+    def Mesh "Triangle0" {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Root/ConstantSpecular>
+    }
+    def Mesh "Triangle1" {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Root/TexturedSpecular>
+    }
+    def Mesh "Triangle2" {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Root/Metallic>
+    }
+}

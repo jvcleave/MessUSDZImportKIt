@@ -122,21 +122,71 @@ Results use meters and a right-handed Y-up coordinate system. Root transforms
 carry the source-axis conversion; local mesh positions and translations are
 scaled into meters. UVs retain the source bottom-left origin; decoded straight-alpha
 RGBA8 images use top-left row order. Consumers must account for these conventions.
-Texture bindings preserve authored channel, wrap, color-space, UV-set, scale and
+Texture bindings preserve authored channel, independent horizontal/vertical wrap,
+color-space, UV-set, scale and
 bias information. Image color space describes decoder output; the binding carries
 authored sampling semantics. Embedded author/license fields are not a replacement
 for a download provider's attribution metadata.
 
+Hosts preparing geometry-only or material-factor copies can pass
+`loadTextureImages: false` to `importFile`. Geometry, material scalar values and
+authored map bindings remain available, while `images` is empty and the explicit
+RGBA image-decoding stage does no pixel work. The host must omit image-map
+rendering for that result. Source/stage validation, geometry extraction, units,
+visibility and existing admission budgets remain in effect. The default is
+`true`, retaining the ordinary texture validation and decoding behavior.
+
+Each decoded `USDZImage` also retains its original archive bytes in `encodedData`
+so hosts can persist JPEG/PNG content without recompression or raw-pixel JSON.
+The decoded-payload budget covers geometry and RGBA samples; source encodings
+remain additional storage. ImageIO temporaries are released after each image.
+Unpremultiplied RGB/RGBX channel expansion uses vectorized byte operations;
+color samples are not color-converted or premultiplied.
+
+USD Preview Surface materials retain either metallic values or RGB specular
+reflectance. `USDZMaterial.specularColor` is non-nil for the specular workflow;
+hosts must honor that value and any `specularColor` texture binding. Authored
+specular glossiness is expressed as roughness using `1 - glossiness`, retaining
+texture channel, color space, wrapping and the transformed reader scale/bias.
+Conflicting authored roughness and glossiness are reported as unresolved.
+
+Meshes retain optional raw RGBA vertex colors, including USD display opacity.
+Material `usesVertexColors`/`usesVertexOpacity` flags indicate whether the standard
+shader graph consumes those values; incidental display colors must not tint an
+explicit material. Missing normals are generated from triangle winding as flat
+corner normals on the geometry worker, preserving UVs and colors when vertices
+are split. Authored invalid normals and zero-area faces remain explicit geometry
+issues. A texture binding's `generatesMipmaps` records optional exporter sampling
+intent (default linear mips), independently of its wrap axes.
+
+The reader supports standard display-color/opacity primvar readers and the
+factor-scaled `earthDiffuseColor` and `earthOpacity` contract emitted
+by MessEarthKit. Its textured meshes use a constant standard scale; the optional
+`messEarthKit:vertexColorScale` marker is checked against source colors and the
+material factor so hosts can omit/reinstate colors without double application.
+Dynamic texture scale/bias connections are rejected because these USD inputs are
+interface-only. A validated zero-diffuse/specular unlit surface retains
+`isUnlit`; hosts use its emission as the unlit base appearance. Raw vertex colors
+and original material factors (`sourceColorFactor` when available) remain separate,
+including when a host explicitly omits texture images. The optional root
+`messEarthKitExport` JSON marker is retained as bounded opaque
+`exportMetadataJSON`; hosts interpret its geographic/optimization contract.
+No EarthKit dependency is required. Unsupported graphs remain explicit issues.
+
 ## Complete, partial and failed imports
 
-`USDZImportResult.completeness` is `.complete` when nothing was omitted or left
-unresolved, and `.partial` when `issues` records unsupported or invalid pieces.
+`USDZImportResult.completeness` is `.complete` when the requested work has no
+unresolved content, and `.partial` when `issues` records unsupported or invalid pieces.
+Explicitly opting out of texture pixel loading does not create a partial-import
+issue and does not validate those image payloads.
 Geometry is retained even when its material cannot be represented faithfully.
 No substitute material or placeholder geometry is supplied.
 
-- `materials` contains representable materials with successfully decoded textures.
+- `materials` contains representable material metadata. Its textures are decoded
+  under the default import mode; map bindings remain metadata when pixel loading
+  is explicitly disabled.
 - `unresolvedMaterials` contains authored material paths/names and their failure
-  reasons, such as specular workflow, clearcoat or an invalid texture.
+  reasons, such as clearcoat or an invalid texture.
 - `USDZMeshPart.materialPath` can refer to either material collection. It is `nil`
   when a safe assignment or UV contract could not be established; an issue identifies
   the affected mesh. Hosts must resolve these requirements before rendering.
@@ -174,13 +224,31 @@ it does not promise that a host renderer supports all retained values.
 
 ## Limits
 
-Current bounded limits are 64 MiB source files, 32 MiB composed validation text,
-256 MiB prepared geometry files, 4096 nodes, 128 hierarchy levels,
-100,000 vertices per mesh and 600,000 indices per mesh part,
-4096-pixel texture dimensions, 32 MiB per encoded texture and 256 MiB total
-decoded geometry/texture data. Cancellation is checked between major stages and
-inside Swift extraction loops; an active OpenUSD composition call completes
-before cancellation can be observed.
+`USDZImporter(fileAccess:limits:)` accepts explicit `USDZImportLimits`. The
+`.standard` default keeps the original policy; `.maps` is an explicit larger
+payload budget. Hosts must bound staging before allocating source bytes.
+
+| Admission | Standard | Maps |
+| --- | --- | --- |
+| Source file | 64 MiB | 512 MiB |
+| Composed validation text | 32 MiB | 512 MiB |
+| Prepared geometry file | 256 MiB | 512 MiB |
+| Nodes | 4,096 | 100,000 |
+| Composed prims, including materials/shaders | 8,192 | 100,000 |
+| Vertices per mesh | 100,000 | 2,000,000 |
+| Indices per mesh part | 600,000 | 6,000,000 |
+| Texture edge | 4,096 px | 8,192 px |
+| Encoded image | 32 MiB | 128 MiB |
+| Total returned geometry/base pixels | 256 MiB | 3 GiB |
+
+Both retain 128 hierarchy levels. Image header dimensions and remaining decoded
+budget are checked before pixel allocation. Admission failures fail the operation
+instead of substituting materials or silently skipping an oversized mesh.
+These are payload limits, not peak resident-memory guarantees. Native composition,
+Model I/O graphs, Swift arrays, source staging, host serialization and GPU copies
+can coexist. Cancellation is checked between stages and inside Swift loops;
+an active native composition call completes before cancellation is observed.
+The inspection CLI accepts `--maps` to opt into the same map budget.
 
 Validation text omits default Mesh point, normal and topology arrays, which are
 read directly from the original USDZ by Model I/O. UV arrays, material bindings,

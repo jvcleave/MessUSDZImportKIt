@@ -23,25 +23,26 @@ public struct USDZBounds: Sendable
 /// CPU mesh data. Positions are in meters; UVs use the source's bottom-left origin.
 public struct USDZMesh: Sendable
 {
-    static let maximumVertexCount = 100000
-    static let maximumIndexCount = 600000
     public let positions: [SIMD3<Float>]
     public let normals: [SIMD3<Float>]
     public let triangleIndices: [UInt32]
     public let textureCoordinates: [SIMD2<Float>]?
+    public let colors: [SIMD4<Float>]?
     public var vertexCount: Int { positions.count }
-    var byteCount: Int { positions.count * 32 + triangleIndices.count * 4 + (textureCoordinates?.count ?? 0) * 8 }
+    var byteCount: Int { positions.count * 32 + triangleIndices.count * 4 + (textureCoordinates?.count ?? 0) * 8 + (colors?.count ?? 0) * 16 }
 
-    init?(positions: [SIMD3<Float>], normals: [SIMD3<Float>], triangleIndices: [UInt32], textureCoordinates: [SIMD2<Float>]?)
+    init?(positions: [SIMD3<Float>], normals: [SIMD3<Float>], triangleIndices: [UInt32], textureCoordinates: [SIMD2<Float>]?, colors: [SIMD4<Float>]? = nil)
     {
         guard positions.count == normals.count,
               triangleIndices.allSatisfy({ Int($0) < positions.count }),
-              textureCoordinates.map({ $0.count == positions.count }) ?? true
+              textureCoordinates.map({ $0.count == positions.count }) ?? true,
+              colors.map({ $0.count == positions.count && $0.allSatisfy { value in (0 ..< 4).allSatisfy { value[$0].isFinite && value[$0] >= 0 } } }) ?? true
         else { return nil }
         self.positions = positions
         self.normals = normals
         self.triangleIndices = triangleIndices
         self.textureCoordinates = textureCoordinates
+        self.colors = colors
     }
 }
 
@@ -77,6 +78,8 @@ public struct USDZImage: Sendable
     public let height: Int
     public let rgba8Data: Data
     public let colorSpace: USDZImageColorSpace
+    /// Original archive image bytes for lossless host persistence.
+    public let encodedData: Data
 }
 
 public enum USDZImportCompleteness: String, Sendable
@@ -115,6 +118,7 @@ public struct USDZImportResult: Sendable
     public let title: String?
     public let author: String?
     public let license: String?
+    public let exportMetadataJSON: Data?
     public let sourceMetadata: USDZSourceMetadata
     public let nodes: [USDZNode]
     public let materials: [USDZMaterial]
