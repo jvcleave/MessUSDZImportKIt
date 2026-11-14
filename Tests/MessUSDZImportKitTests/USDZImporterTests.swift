@@ -59,6 +59,46 @@ struct USDZImporterTests
         _ = try await reader.read(sourceURL: source, geometryURL: geometry, limits: USDZImportLimits(maximumStagePrims: 2))
     }
 
+    @Test func readsSignedJointMapFromComposedSkeletonMetadata() async throws
+    {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZJointMap-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("stage.usda")
+        try Data("""
+        #usda 1.0
+        def SkelRoot "Human"
+        {
+            def Skeleton "Rig" (
+                customData = {
+                    dictionary unrelated = {
+                        dictionary coMotionJointMap = {
+                            int version = 99
+                            int[] sourceIndices = [10]
+                        }
+                    }
+                    dictionary coMotionJointMap = {
+                        int version = 1
+                        int[] sourceIndices = [-1, 0, 16]
+                    }
+                }
+            )
+            {
+                uniform token[] joints = ["root", "root/pelvis", "root/pelvis/shoulder"]
+            }
+        }
+        """.utf8).write(to: source)
+        let stage = try await USDStageReader().read(
+            sourceURL: source,
+            geometryURL: directory.appendingPathComponent("pose.usdc"),
+            limits: .standard,
+            includeMappedSkeletons: true
+        )
+        let map = try #require(stage.jointMaps["/Human/Rig"])
+        #expect(map.version == 1)
+        #expect(map.sourceIndices == [-1, 0, 16])
+    }
+
     @Test func generatesFlatNormalsForSmallOpposingFacesAndPreservesCornerAttributes() throws
     {
         let positions: [SIMD3<Float>] = [.zero, SIMD3(0.0001, 0, 0), SIMD3(0, 0.0001, 0), SIMD3(0, -0.0001, 0)]
@@ -209,6 +249,24 @@ struct USDZImporterTests
         #expect(try Data(contentsOf: url) == original)
         let directory = try #require(await files.lastDirectory)
         #expect(FileManager.default.fileExists(atPath: directory.path) == false)
+    }
+
+    @Test func retainsAuthoredSkeletalMotionWithBindGeometry() async throws
+    {
+        let url = try #require(Bundle.module.url(forResource: "posed-skinning", withExtension: "usdz", subdirectory: "Fixtures"))
+        let result = try await USDZImporter(fileAccess: FixtureFiles()).importFile(url, includeSkeletalAnimation: true)
+        let weighted = try #require(result.nodes.first { $0.sourcePath == "/Root/Weighted" }?.parts.first)
+        let skin = try #require(weighted.skin)
+        let rig = try #require(result.skeletalRigs[skin.skeletonPath])
+        let origin = try #require(skin.positions.firstIndex(of: .zero))
+        let start = rig.worldTransform * SIMD4(weighted.geometry.positions[origin], 1)
+        #expect(simd_distance(start, SIMD4<Float>(2.5, 2.5, 0, 1)) < 0.0001)
+        #expect(rig.duration == 1)
+        let midpoint = try #require(rig.jointMatrices(at: 0.5).first)
+        let world = rig.worldTransform * midpoint * SIMD4(skin.positions[origin], 1)
+        #expect(simd_distance(world, SIMD4<Float>(9.25, 2.5, 0, 1)) < 0.0001)
+        #expect(result.issues.contains { $0.sourcePath == "/Root/Weighted" } == false)
+        #expect(result.nodes.first { $0.sourcePath == "/Root/Rigid" }?.parts.first?.skin == nil)
     }
 
     @Test func cancellationAfterBakingRemovesPreparedGeometry() async throws

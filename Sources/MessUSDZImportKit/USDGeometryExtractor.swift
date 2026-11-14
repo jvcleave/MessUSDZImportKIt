@@ -11,6 +11,8 @@ actor USDGeometryExtractor
 
     func extractManagedModel(
         sourceURL: URL,
+        skeletalSourceURL: URL?,
+        includeSkeletalAnimation: Bool,
         description: USDStageDescription,
         limits: USDZImportLimits
     ) async throws -> USDGeometryExtraction
@@ -43,7 +45,21 @@ actor USDGeometryExtractor
             case .z:
                 basis = simd_float4x4(simd_quatf(angle: -.pi / 2, axis: SIMD3<Float>(1, 0, 0)))
         }
+        var skeletalReader: USDSkeletalGeometryReader?
+        if let skeletalSourceURL, description.skinnableMeshPaths.isEmpty == false,
+           includeSkeletalAnimation || description.jointMaps.isEmpty == false
+        {
+            skeletalReader = USDSkeletalGeometryReader(
+                asset: MDLAsset(url: skeletalSourceURL),
+                basis: basis,
+                unitScale: unitScale,
+                start: metadata.sampleTime,
+                includeAnimation: includeSkeletalAnimation,
+                jointMaps: description.jointMaps
+            )
+        }
         var nodes: [USDNativeNode] = []
+        var usedRigs = Set<String>()
         var issues: [USDZImportIssue] = []
         var observedMeshPaths = Set<String>()
         var geometryByteCount = 0
@@ -124,7 +140,7 @@ actor USDGeometryExtractor
             }
             let nodeID = UUID()
             var parts: [USDNativeMeshPart] = []
-            if let mesh = object as? MDLMesh
+            if let frozenMesh = object as? MDLMesh
             {
                 if let meshPath = description.meshPath(nativePath), let plan = description.meshes[meshPath]
                 {
@@ -133,13 +149,37 @@ actor USDGeometryExtractor
                     {
                         do
                         {
+                            var mesh = frozenMesh
+                            var animated: USDSkeletalGeometryReader.ReferencePose?
+                            if description.skinnableMeshPaths.contains(meshPath),
+                               let original = skeletalReader?.asset.object(atPath: meshPath) as? MDLMesh
+                            {
+                                do
+                                {
+                                    guard original.vertexCount <= limits.maximumVerticesPerMesh else { throw USDZImportError.capacityExceeded }
+                                    let positions = try Self.readVectors(mesh: original, name: MDLVertexAttributePosition).map { $0 * unitScale }
+                                    let normals = try Self.readVectors(mesh: original, name: MDLVertexAttributeNormal)
+                                    if let pose = try skeletalReader?.readReferencePose(original, positions: positions, normals: normals, remainingBytes: limits.maximumDecodedBytes - geometryByteCount)
+                                    {
+                                        mesh = original
+                                        animated = pose
+                                        geometryByteCount += pose.rigBytes
+                                    }
+                                }
+                                catch let reason as USDZImportError
+                                {
+                                    if case .capacityExceeded = reason { throw reason }
+                                    issues.append(USDZImportIssue(stage: .geometry, sourcePath: meshPath, disposition: .sceneContentSkipped, reason: reason))
+                                }
+                            }
                             guard mesh.vertexCount <= limits.maximumVerticesPerMesh else { throw USDZImportError.capacityExceeded }
                             guard mesh.vertexCount >= 3,
                                   let submeshes = mesh.submeshes as? [MDLSubmesh], submeshes.isEmpty == false
                             else { throw USDZImportError.invalidGeometry(mesh.name) }
-                            let positions = try Self.readVectors(mesh: mesh, name: MDLVertexAttributePosition)
+                            let positions = try animated?.positions ?? Self.readVectors(mesh: mesh, name: MDLVertexAttributePosition)
                             let normals: [SIMD3<Float>]?
-                            if mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeNormal, as: .float3) != nil
+                            if let animated { normals = animated.normals }
+                            else if mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeNormal, as: .float3) != nil
                             { normals = try Self.readVectors(mesh: mesh, name: MDLVertexAttributeNormal) }
                             else { normals = nil }
                             var colors: [SIMD4<Float>]?
@@ -176,15 +216,21 @@ actor USDGeometryExtractor
                                 }
                                 coordinates = values
                             }
-                            var normalizedPositions: [SIMD3<Float>] = []
-                            normalizedPositions.reserveCapacity(mesh.vertexCount)
-                            for (vertexIndex, position) in positions.enumerated()
+                            let normalizedPositions: [SIMD3<Float>]
+                            if let animated { normalizedPositions = animated.positions }
+                            else
                             {
-                                if vertexIndex.isMultiple(of: 1024) { try Task.checkCancellation() }
-                                let converted = position * unitScale
-                                guard converted.x.isFinite, converted.y.isFinite, converted.z.isFinite
-                                else { throw USDZImportError.invalidGeometry(mesh.name) }
-                                normalizedPositions.append(converted)
+                                var values: [SIMD3<Float>] = []
+                                values.reserveCapacity(mesh.vertexCount)
+                                for (vertexIndex, position) in positions.enumerated()
+                                {
+                                    if vertexIndex.isMultiple(of: 1024) { try Task.checkCancellation() }
+                                    let converted = position * unitScale
+                                    guard converted.x.isFinite, converted.y.isFinite, converted.z.isFinite
+                                    else { throw USDZImportError.invalidGeometry(mesh.name) }
+                                    values.append(converted)
+                                }
+                                normalizedPositions = values
                             }
                             var generatedVertexCount = 0
                             for submesh in submeshes
@@ -213,7 +259,7 @@ actor USDGeometryExtractor
                                         )
                                         generatedVertexCount += geometry.vertexCount
                                     }
-                                    let byteCount = geometry.byteCount
+                                    let byteCount = geometry.byteCount + (animated?.skin.byteCount ?? 0)
                                     guard byteCount <= limits.maximumDecodedBytes - geometryByteCount
                                     else { throw USDZImportError.capacityExceeded }
                                     var partMinimum = SIMD3<Float>(repeating: .infinity)
@@ -221,15 +267,21 @@ actor USDGeometryExtractor
                                     for (indexOffset, index) in indices.enumerated()
                                     {
                                         if indexOffset.isMultiple(of: 1024) { try Task.checkCancellation() }
-                                        let sourceWorldPosition = sourceWorldTransform * SIMD4<Float>(positions[Int(index)], 1)
-                                        let world = basis * SIMD4<Float>(sourceWorldPosition.x * unitScale, sourceWorldPosition.y * unitScale, sourceWorldPosition.z * unitScale, 1)
+                                        let world: SIMD4<Float>
+                                        if let animated { world = animated.worldTransform * SIMD4(positions[Int(index)], 1) }
+                                        else
+                                        {
+                                            let sourceWorldPosition = sourceWorldTransform * SIMD4<Float>(positions[Int(index)], 1)
+                                            world = basis * SIMD4<Float>(sourceWorldPosition.x * unitScale, sourceWorldPosition.y * unitScale, sourceWorldPosition.z * unitScale, 1)
+                                        }
                                         let point = SIMD3<Float>(world.x, world.y, world.z)
                                         guard point.x.isFinite, point.y.isFinite, point.z.isFinite
                                         else { throw USDZImportError.invalidGeometry(submesh.name) }
                                         partMinimum = simd_min(partMinimum, point)
                                         partMaximum = simd_max(partMaximum, point)
                                     }
-                                    parts.append(USDNativeMeshPart(name: submesh.name, materialName: submesh.material?.name, geometry: geometry))
+                                    parts.append(USDNativeMeshPart(name: submesh.name, materialName: submesh.material?.name, geometry: geometry, skin: animated?.skin))
+                                    if let animated { usedRigs.insert(animated.skin.skeletonPath) }
                                     minimum = simd_min(minimum, partMinimum)
                                     maximum = simd_max(maximum, partMaximum)
                                     geometryByteCount += byteCount
@@ -279,6 +331,8 @@ actor USDGeometryExtractor
         return USDGeometryExtraction(
             sourceMetadata: metadata,
             nodes: nodes,
+            skeletons: skeletalReader?.skeletons.filter { usedRigs.contains($0.key) } ?? [:],
+            skeletalRigs: skeletalReader?.rigs.filter { usedRigs.contains($0.key) } ?? [:],
             issues: issues,
             observedMeshPaths: observedMeshPaths,
             minimum: SIMD3<Float>(x: minimum.x, y: minimum.y, z: minimum.z),

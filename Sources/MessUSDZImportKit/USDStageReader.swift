@@ -54,11 +54,17 @@ struct USDStageDescription: Sendable
     let materials: [String: USDZMaterial]
     let unresolvedMaterials: [String: USDZUnresolvedMaterial]
     let meshes: [String: USDMeshDescription]
+    let skinnableMeshPaths: Set<String>
+    let jointMaps: [String: USDZSkeleton.JointMap]
+    let meshDisplayNames: [String: String]
+    let meshAttributions: [String: [String]]
     let issues: [USDZImportIssue]
     let title: String?
     let author: String?
     let license: String?
     let exportMetadataJSON: Data?
+
+    static let bakedSkinIssue = "skeletal rig; imported a baked start-time pose"
 
     func meshPath(_ nativePath: String) -> String?
     {
@@ -248,7 +254,8 @@ actor USDStageReader
     func read(
         sourceURL: URL,
         geometryURL: URL,
-        limits: USDZImportLimits
+        limits: USDZImportLimits,
+        includeMappedSkeletons: Bool = false
     ) async throws -> USDStageDescription
     {
         try Task.checkCancellation()
@@ -265,6 +272,9 @@ actor USDStageReader
         var stage: [String: Value] = [:]
         var provenance: [String: Value] = [:]
         var prims: [String: Prim] = [:]
+        var jointMaps: [String: USDZSkeleton.JointMap] = [:]
+        var meshDisplayNames: [String: String] = [:]
+        var meshAttributions: [String: [String]] = [:]
         var primCount = 0
 
         func value(_ token: Token) throws -> Value
@@ -353,11 +363,26 @@ actor USDStageReader
                     }
                     else if case let .text(primName) = first { childType = ""; name = primName }
                     else { throw USDZImportError.unsupportedContent("USD prim") }
+                    let childPath = path + "/" + name
                     var opening = try lexer.next(skipNewlines: true)
-                    if case .group? = opening { opening = try lexer.next(skipNewlines: true) }
+                    if case let .group(40, metadata)? = opening
+                    {
+                        if includeMappedSkeletons
+                        {
+                            if childType == "Skeleton",
+                               let map = try Self.readJointMap(metadata)
+                            { jointMaps[childPath] = map }
+                            if childType == "Mesh"
+                            {
+                                meshDisplayNames[childPath] = Self.text(try assignments(metadata)["displayName"])
+                                meshAttributions[childPath] = try Self.readMeshAttribution(metadata)
+                            }
+                        }
+                        opening = try lexer.next(skipNewlines: true)
+                    }
                     guard case .symbol(123)? = opening
                     else { throw USDZImportError.unsupportedContent(name) }
-                    try readBody(type: childType, path: path + "/" + name, depth: depth + 1)
+                    try readBody(type: childType, path: childPath, depth: depth + 1)
                     continue
                 }
                 var key: String?
@@ -676,6 +701,7 @@ actor USDStageReader
         }
 
         var meshes: [String: USDMeshDescription] = [:]
+        var skinnableMeshPaths = Set<String>()
         for prim in orderedPrims
         {
             try Task.checkCancellation()
@@ -719,7 +745,22 @@ actor USDStageReader
             }
             if skipReason == nil, bakedPaths.contains(prim.path)
             {
-                issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: .unsupportedContent("skeletal rig; imported a baked start-time pose")))
+                issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: .unsupportedContent(USDStageDescription.bakedSkinIssue)))
+                var currentPath = prim.path
+                var method: String?
+                var jointInterpolation: String?
+                var weightInterpolation: String?
+                while let ancestor = prims[currentPath]
+                {
+                    method = method ?? Self.text(ancestor.properties["primvars:skel:skinningMethod"])
+                    jointInterpolation = jointInterpolation ?? Self.text(ancestor.properties["primvars:skel:jointIndices.interpolation"])
+                    weightInterpolation = weightInterpolation ?? Self.text(ancestor.properties["primvars:skel:jointWeights.interpolation"])
+                    guard let separator = currentPath.lastIndex(of: "/") else { break }
+                    currentPath = String(currentPath[..<separator])
+                }
+                if method == nil || method == "classicLinear",
+                   jointInterpolation == "vertex", weightInterpolation == "vertex"
+                { skinnableMeshPaths.insert(prim.path) }
             }
             var materialPaths = Set<String>()
             if let binding = inheritedBinding(prim.path) { materialPaths.insert(binding) }
@@ -771,12 +812,120 @@ actor USDStageReader
             materials: materials,
             unresolvedMaterials: unresolvedMaterials,
             meshes: meshes,
+            skinnableMeshPaths: skinnableMeshPaths,
+            jointMaps: jointMaps,
+            meshDisplayNames: meshDisplayNames,
+            meshAttributions: meshAttributions,
             issues: issues,
             title: Self.text(provenance["title"]),
             author: Self.text(provenance["author"]),
             license: Self.text(provenance["copyright"]),
             exportMetadataJSON: exportMetadata
         )
+    }
+
+    private static func readJointMap(_ metadata: ArraySlice<UInt8>) throws -> USDZSkeleton.JointMap?
+    {
+        var lexer = Lexer(bytes: Array(metadata.dropFirst().dropLast()))
+        guard var custom = try readDictionary("customData", lexer: &lexer),
+              var map = try readDictionary("coMotionJointMap", lexer: &custom)
+        else { return nil }
+        var version: Int?
+        var sourceIndices: [Int]?
+        while let token = try map.next(skipNewlines: true)
+        {
+            switch token
+            {
+                case .word("version"):
+                    guard case .symbol(61)? = try map.next(skipNewlines: true),
+                          case let .word(value)? = try map.next(skipNewlines: true)
+                    else { throw USDZImportError.unsupportedContent("Skeleton joint map version") }
+                    version = Int(value)
+                case .word("sourceIndices"):
+                    guard case .symbol(61)? = try map.next(skipNewlines: true),
+                          case let .group(91, values)? = try map.next(skipNewlines: true)
+                    else { throw USDZImportError.unsupportedContent("Skeleton joint map indices") }
+                    var items = Lexer(bytes: Array(values.dropFirst().dropLast()))
+                    var indices: [Int] = []
+                    while let item = try items.next(skipNewlines: true)
+                    {
+                        if case .symbol(44) = item { continue }
+                        guard case let .word(value) = item, let index = Int(value),
+                              indices.count < USDSkeletalGeometryReader.maximumJoints
+                        else { throw USDZImportError.unsupportedContent("Skeleton joint map indices") }
+                        indices.append(index)
+                    }
+                    sourceIndices = indices
+                case .symbol(123): try skipDictionary(&map)
+                default: break
+            }
+        }
+        guard let version, let sourceIndices, sourceIndices.isEmpty == false
+        else { throw USDZImportError.unsupportedContent("incomplete Skeleton joint map") }
+        return USDZSkeleton.JointMap(version: version, sourceIndices: sourceIndices)
+    }
+
+    private static func readMeshAttribution(_ metadata: ArraySlice<UInt8>) throws -> [String]?
+    {
+        var lexer = Lexer(bytes: Array(metadata.dropFirst().dropLast()))
+        guard var custom = try readDictionary("customData", lexer: &lexer) else { return nil }
+        while let token = try custom.next(skipNewlines: true)
+        {
+            if case .symbol(123) = token { try skipDictionary(&custom) }
+            guard case .word("attribution") = token else { continue }
+            guard case .symbol(61)? = try custom.next(skipNewlines: true),
+                  case let .group(91, values)? = try custom.next(skipNewlines: true)
+            else { throw USDZImportError.unsupportedContent("mesh attribution") }
+            var items = Lexer(bytes: Array(values.dropFirst().dropLast()))
+            var credits: [String] = []
+            var byteCount = 0
+            while let item = try items.next(skipNewlines: true)
+            {
+                if case .symbol(44) = item { continue }
+                guard case let .text(text) = item else { throw USDZImportError.unsupportedContent("mesh attribution") }
+                byteCount += text.utf8.count
+                guard byteCount <= 16384, credits.count < 1024 else { throw USDZImportError.capacityExceeded }
+                credits.append(text)
+            }
+            return credits
+        }
+        return nil
+    }
+
+    /// Finds a dictionary in the current scope and returns a lexer for its body.
+    private static func readDictionary(_ key: String, lexer: inout Lexer) throws -> Lexer?
+    {
+        while let token = try lexer.next(skipNewlines: true)
+        {
+            if case .symbol(123) = token { try skipDictionary(&lexer) }
+            guard case .word(key) = token else { continue }
+            guard case .symbol(61)? = try lexer.next(skipNewlines: true),
+                  case .symbol(123)? = try lexer.next(skipNewlines: true)
+            else { throw USDZImportError.unsupportedContent("invalid USD dictionary " + key) }
+            let start = lexer.index
+            try skipDictionary(&lexer)
+            return Lexer(bytes: Array(lexer.bytes[start ..< lexer.index - 1]))
+        }
+        return nil
+    }
+
+    private static func skipDictionary(_ lexer: inout Lexer) throws
+    {
+        var depth = 1
+        while let token = try lexer.next(skipNewlines: true)
+        {
+            switch token
+            {
+                case .symbol(123):
+                    depth += 1
+                    guard depth <= 128 else { throw USDZImportError.capacityExceeded }
+                case .symbol(125):
+                    depth -= 1
+                    if depth == 0 { return }
+                default: break
+            }
+        }
+        throw USDZImportError.unsupportedContent("incomplete USD dictionary")
     }
 
     private static func text(_ value: Value?) -> String?

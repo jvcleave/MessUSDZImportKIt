@@ -52,7 +52,11 @@ public struct USDZMeshPart: Sendable
     /// An authored binding may point to unresolvedMaterials. Nil means no safe binding was established.
     public let materialPath: String?
     public let isDoubleSided: Bool
+    /// Start-pose geometry. For skinned parts this is in the rig's skeleton
+    /// space, and uses the clip or skeleton's world transform instead of the
+    /// node transform.
     public let geometry: USDZMesh
+    public let skin: USDZMeshSkin?
 }
 
 public struct USDZNode: Identifiable, Sendable
@@ -61,6 +65,7 @@ public struct USDZNode: Identifiable, Sendable
     public let parentID: UUID?
     public let name: String
     public let sourcePath: String
+    public let attribution: [String]
     public let isEnabled: Bool
     public let localTransform: simd_float4x4
     public let parts: [USDZMeshPart]
@@ -121,6 +126,8 @@ public struct USDZImportResult: Sendable
     public let exportMetadataJSON: Data?
     public let sourceMetadata: USDZSourceMetadata
     public let nodes: [USDZNode]
+    public let skeletons: [String: USDZSkeleton]
+    public let skeletalRigs: [String: USDZSkeletalRig]
     public let materials: [USDZMaterial]
     public let unresolvedMaterials: [USDZUnresolvedMaterial]
     public let issues: [USDZImportIssue]
@@ -198,6 +205,7 @@ struct USDNativeMeshPart: Sendable
     let name: String
     let materialName: String?
     let geometry: USDZMesh
+    let skin: USDZMeshSkin?
 }
 
 struct USDNativeNode: Sendable
@@ -215,6 +223,8 @@ struct USDGeometryExtraction: Sendable
 {
     let sourceMetadata: USDZSourceMetadata
     let nodes: [USDNativeNode]
+    let skeletons: [String: USDZSkeleton]
+    let skeletalRigs: [String: USDZSkeletalRig]
     let issues: [USDZImportIssue]
     let observedMeshPaths: Set<String>
     let bounds: USDZBounds
@@ -222,10 +232,24 @@ struct USDGeometryExtraction: Sendable
     let triangleCount: Int
     let geometryByteCount: Int
 
-    init(sourceMetadata: USDZSourceMetadata, nodes: [USDNativeNode], issues: [USDZImportIssue], observedMeshPaths: Set<String>, minimum: SIMD3<Float>, maximum: SIMD3<Float>, vertexCount: Int, triangleCount: Int, geometryByteCount: Int)
+    init(
+        sourceMetadata: USDZSourceMetadata,
+        nodes: [USDNativeNode],
+        skeletons: [String: USDZSkeleton],
+        skeletalRigs: [String: USDZSkeletalRig],
+        issues: [USDZImportIssue],
+        observedMeshPaths: Set<String>,
+        minimum: SIMD3<Float>,
+        maximum: SIMD3<Float>,
+        vertexCount: Int,
+        triangleCount: Int,
+        geometryByteCount: Int
+    )
     {
         self.sourceMetadata = sourceMetadata
         self.nodes = nodes
+        self.skeletons = skeletons
+        self.skeletalRigs = skeletalRigs
         self.issues = issues
         self.observedMeshPaths = observedMeshPaths
         bounds = USDZBounds(minimum: minimum, maximum: maximum)

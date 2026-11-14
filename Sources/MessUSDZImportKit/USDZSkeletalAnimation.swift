@@ -1,0 +1,211 @@
+import Foundation
+import simd
+
+/// Joint transforms are in meters. The mesh bind vertices and the joint palette
+/// use skeleton space. The skeleton's placement converts that space to Y-up.
+public struct USDZSkeletalRig: Codable, Sendable
+{
+    struct Transform: Codable, Sendable
+    {
+        let x: SIMD4<Float>
+        let y: SIMD4<Float>
+        let z: SIMD4<Float>
+        let w: SIMD4<Float>
+
+        init(_ matrix: simd_float4x4)
+        {
+            (x, y, z, w) = matrix.columns
+        }
+
+        var matrix: simd_float4x4 { simd_float4x4(columns: (x, y, z, w)) }
+        var isValid: Bool
+        {
+            let determinant = simd_determinant(matrix)
+            return [x, y, z, w].allSatisfy(USDZSkeletalRig.isFinite)
+                && x.w == 0 && y.w == 0 && z.w == 0 && w.w == 1
+                && determinant.isFinite && determinant != 0
+        }
+    }
+
+    struct Joint: Codable, Sendable
+    {
+        let parent: Int?
+        let track: Int?
+        let restTransform: Transform
+        let inverseBindTransform: Transform
+    }
+
+    struct Channel: Codable, Sendable
+    {
+        /// Seconds relative to the authored stage start.
+        let times: [TimeInterval]
+        /// Sample-major values in the animation's joint order. Rotations are xyzw.
+        let values: [SIMD4<Float>]
+        let holdsSamples: Bool
+
+        func interval(_ time: TimeInterval, trackCount: Int) -> (first: Int, last: Int, fraction: Float)
+        {
+            var lower = 0
+            var upper = times.count - 1
+            if time <= times[lower] { return (0, 0, 0) }
+            if time >= times[upper] { return (upper * trackCount, upper * trackCount, 0) }
+            while upper - lower > 1
+            {
+                let middle = (lower + upper) / 2
+                if times[middle] <= time { lower = middle }
+                else { upper = middle }
+            }
+            if holdsSamples { return (lower * trackCount, lower * trackCount, 0) }
+            return (lower * trackCount, upper * trackCount, Float((time - times[lower]) / (times[upper] - times[lower])))
+        }
+
+        func isValid(trackCount: Int) -> Bool
+        {
+            (1 ... 16384).contains(times.count) && values.count == times.count * trackCount
+                && times.allSatisfy(\.isFinite) && zip(times, times.dropFirst()).allSatisfy(<)
+                && values.allSatisfy(USDZSkeletalRig.isFinite)
+        }
+    }
+
+    public let animationPath: String
+    public let duration: TimeInterval
+    let placement: Transform
+    let joints: [Joint]
+    let trackCount: Int
+    let translations: Channel
+    let rotations: Channel
+    let scales: Channel
+
+    public var worldTransform: simd_float4x4 { placement.matrix }
+    public var jointCount: Int { joints.count }
+
+    /// Used when admitting persisted skeletal payloads on a document worker.
+    public var isValid: Bool
+    {
+        duration.isFinite && duration > 0 && placement.isValid
+            && (1 ... 512).contains(jointCount) && (1 ... jointCount).contains(trackCount)
+            && joints.enumerated().allSatisfy
+            { index, joint in
+                (joint.parent.map { (0 ..< index).contains($0) } ?? true)
+                    && (joint.track.map { (0 ..< trackCount).contains($0) } ?? true)
+                    && joint.restTransform.isValid && joint.inverseBindTransform.isValid
+            }
+            && translations.isValid(trackCount: trackCount)
+            && rotations.isValid(trackCount: trackCount)
+            && scales.isValid(trackCount: trackCount)
+            && rotations.values.allSatisfy { abs(simd_length_squared($0) - 1) < 0.001 }
+            && scales.values.allSatisfy { $0.x > 0 && $0.y > 0 && $0.z > 0 }
+    }
+
+    /// Samples local TRS first and evaluates the hierarchy before applying inverse binds.
+    public func jointMatrices(at seconds: TimeInterval) throws -> [simd_float4x4]
+    {
+        guard seconds.isFinite else { throw USDZImportError.invalidSourceMetadata }
+        let translation = translations.interval(seconds, trackCount: trackCount)
+        let rotation = rotations.interval(seconds, trackCount: trackCount)
+        let scale = scales.interval(seconds, trackCount: trackCount)
+        var transforms: [simd_float4x4] = []
+        var palette: [simd_float4x4] = []
+        transforms.reserveCapacity(jointCount)
+        palette.reserveCapacity(jointCount)
+        for joint in joints
+        {
+            var matrix = joint.restTransform.matrix
+            if let track = joint.track
+            {
+                let p = simd_mix(translations.values[translation.first + track], translations.values[translation.last + track], SIMD4(repeating: translation.fraction))
+                let q = simd_slerp(simd_quatf(vector: rotations.values[rotation.first + track]), simd_quatf(vector: rotations.values[rotation.last + track]), rotation.fraction)
+                let s = simd_mix(scales.values[scale.first + track], scales.values[scale.last + track], SIMD4(repeating: scale.fraction))
+                matrix = simd_float4x4(q)
+                matrix.columns.0 *= s.x
+                matrix.columns.1 *= s.y
+                matrix.columns.2 *= s.z
+                matrix.columns.3 = SIMD4(p.x, p.y, p.z, 1)
+            }
+            if let parent = joint.parent { matrix = transforms[parent] * matrix }
+            transforms.append(matrix)
+            palette.append(matrix * joint.inverseBindTransform.matrix)
+        }
+        return palette
+    }
+
+    private enum CodingKeys: String, CodingKey
+    {
+        case animationPath, duration, placement, joints, trackCount, translations, rotations, scales
+    }
+
+    init(animationPath: String, duration: TimeInterval, placement: Transform, joints: [Joint], trackCount: Int, translations: Channel, rotations: Channel, scales: Channel)
+    {
+        self.animationPath = animationPath
+        self.duration = duration
+        self.placement = placement
+        self.joints = joints
+        self.trackCount = trackCount
+        self.translations = translations
+        self.rotations = rotations
+        self.scales = scales
+    }
+
+    public init(from decoder: Decoder) throws
+    {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        animationPath = try values.decode(String.self, forKey: .animationPath)
+        duration = try values.decode(TimeInterval.self, forKey: .duration)
+        placement = try values.decode(Transform.self, forKey: .placement)
+        joints = try values.decode([Joint].self, forKey: .joints)
+        trackCount = try values.decode(Int.self, forKey: .trackCount)
+        translations = try values.decode(Channel.self, forKey: .translations)
+        rotations = try values.decode(Channel.self, forKey: .rotations)
+        scales = try values.decode(Channel.self, forKey: .scales)
+        guard isValid else { throw USDZImportError.invalidSourceMetadata }
+    }
+
+    var byteCount: Int
+    {
+        joints.count * 160 + [translations, rotations, scales].reduce(0)
+        { $0 + $1.times.count * 8 + $1.values.count * 16 }
+    }
+
+    private static func isFinite(_ value: SIMD4<Float>) -> Bool
+    {
+        value.x.isFinite && value.y.isFinite && value.z.isFinite && value.w.isFinite
+    }
+}
+
+public struct USDZMeshSkin: Codable, Sendable
+{
+    public struct Influence: Codable, Sendable
+    {
+        public let joint: UInt32
+        public let weight: Float
+    }
+
+    public let skeletonPath: String
+    public let positions: [SIMD3<Float>]
+    public let normals: [SIMD3<Float>]
+    public let influencesPerVertex: Int
+    public let influences: [Influence]
+
+    var byteCount: Int { positions.count * 32 + influences.count * 8 }
+
+    public func isValid(jointCount: Int) -> Bool
+    {
+        guard (1 ... 32).contains(influencesPerVertex),
+              positions.count <= Int.max / influencesPerVertex, normals.count == positions.count,
+              influences.count == positions.count * influencesPerVertex,
+              positions.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }),
+              normals.allSatisfy({ abs(simd_length_squared($0) - 1) < 0.001 })
+        else { return false }
+        for offset in stride(from: 0, to: influences.count, by: influencesPerVertex)
+        {
+            var weight: Float = 0
+            for influence in influences[offset ..< offset + influencesPerVertex]
+            {
+                guard Int(influence.joint) < jointCount, influence.weight.isFinite, influence.weight >= 0 else { return false }
+                weight += influence.weight
+            }
+            if abs(weight - 1) > 0.001 { return false }
+        }
+        return true
+    }
+}

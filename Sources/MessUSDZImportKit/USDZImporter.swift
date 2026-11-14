@@ -18,7 +18,9 @@ public actor USDZImporter
 
     /// When texture pixels are omitted, authored material/map metadata remains
     /// available and images is empty. Hosts must omit image-map rendering too.
-    public func importFile(_ sourceURL: URL, loadTextureImages: Bool = true, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
+    /// Opt in to preserving supported skeletal animation and its bind data.
+    /// Mapped skeletons can be retained independently of animation samples.
+    public func importFile(_ sourceURL: URL, loadTextureImages: Bool = true, includeSkeletalAnimation: Bool = false, includeMappedSkeletons: Bool = false, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
     {
         do
         {
@@ -26,7 +28,7 @@ public actor USDZImporter
             try Task.checkCancellation()
             return try await fileAccess.withTemporaryDirectory
             { directory in
-                try await self.importFile(sourceURL, geometryURL: directory.appendingPathComponent("pose.usdc"), loadTextureImages: loadTextureImages, progress: progress)
+                try await self.importFile(sourceURL, geometryURL: directory.appendingPathComponent("pose.usdc"), loadTextureImages: loadTextureImages, includeSkeletalAnimation: includeSkeletalAnimation, includeMappedSkeletons: includeMappedSkeletons, progress: progress)
             }
         }
         catch is CancellationError { throw CancellationError() }
@@ -34,7 +36,7 @@ public actor USDZImporter
         catch { throw USDZImportFailure(stage: .reading, reason: .operationFailed(error.localizedDescription), issues: []) }
     }
 
-    private func importFile(_ sourceURL: URL, geometryURL: URL, loadTextureImages: Bool, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
+    private func importFile(_ sourceURL: URL, geometryURL: URL, loadTextureImages: Bool, includeSkeletalAnimation: Bool, includeMappedSkeletons: Bool, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
     {
         var stage = USDZImportStage.reading
         var issues: [USDZImportIssue] = []
@@ -52,11 +54,39 @@ public actor USDZImporter
             try Task.checkCancellation()
             stage = .stage
             await progress(stage)
-            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits)
+            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, includeMappedSkeletons: includeMappedSkeletons)
             issues = description.issues
             stage = .geometry
             await progress(stage)
-            let extraction = try await extractor.extractManagedModel(sourceURL: description.geometryURL, description: description, limits: limits)
+            let extraction = try await extractor.extractManagedModel(
+                sourceURL: description.geometryURL,
+                skeletalSourceURL: includeSkeletalAnimation || includeMappedSkeletons ? sourceURL : nil,
+                includeSkeletalAnimation: includeSkeletalAnimation,
+                description: description,
+                limits: limits
+            )
+            let retainedSkeletonPaths = Set(extraction.skeletons.keys).union(extraction.skeletalRigs.keys)
+            if retainedSkeletonPaths.isEmpty == false
+            {
+                let paths = Set(extraction.nodes.compactMap
+                { node in
+                    node.parts.contains { $0.skin != nil } ? description.meshPath(node.nativePath) : nil
+                })
+                let animationPaths = Set(extraction.skeletalRigs.values.map(\.animationPath))
+                issues.removeAll
+                { issue in
+                    guard issue.disposition == .sceneContentSkipped, case let .unsupportedContent(reason) = issue.reason
+                    else { return false }
+                    switch reason
+                    {
+                        case USDStageDescription.bakedSkinIssue: return paths.contains(issue.sourcePath)
+                        case "Skeleton": return retainedSkeletonPaths.contains(issue.sourcePath)
+                        case "SkelAnimation": return animationPaths.contains(issue.sourcePath)
+                        case "SkelRoot": return retainedSkeletonPaths.contains { $0.hasPrefix(issue.sourcePath + "/") }
+                        default: return false
+                    }
+                }
+            }
             issues += extraction.issues
             for mesh in description.meshes.values.sorted(by: { $0.path < $1.path }) where mesh.skipReason == nil && extraction.observedMeshPaths.contains(mesh.path) == false
             {
@@ -167,9 +197,11 @@ public actor USDZImporter
                             issues.append(USDZImportIssue(stage: .validating, sourcePath: path, disposition: .materialUnresolved, reason: reason))
                         }
                     }
-                    parts.append(USDZMeshPart(name: part.name, materialPath: materialPath, isDoubleSided: plan.isDoubleSided, geometry: part.geometry))
+                    parts.append(USDZMeshPart(name: part.name, materialPath: materialPath, isDoubleSided: plan.isDoubleSided, geometry: part.geometry, skin: part.skin))
                 }
-                nodes.append(USDZNode(id: node.id, parentID: node.parentID, name: node.name, sourcePath: node.nativePath, isEnabled: node.isEnabled, localTransform: node.localTransform, parts: parts))
+                let sourcePath = description.meshPath(node.nativePath) ?? node.nativePath
+                let name = description.meshDisplayNames[sourcePath] ?? node.name
+                nodes.append(USDZNode(id: node.id, parentID: node.parentID, name: name, sourcePath: node.nativePath, attribution: description.meshAttributions[sourcePath] ?? [], isEnabled: node.isEnabled, localTransform: node.localTransform, parts: parts))
             }
             try Task.checkCancellation()
             return USDZImportResult(
@@ -180,6 +212,8 @@ public actor USDZImporter
                 exportMetadataJSON: description.exportMetadataJSON,
                 sourceMetadata: description.metadata,
                 nodes: nodes,
+                skeletons: extraction.skeletons,
+                skeletalRigs: extraction.skeletalRigs,
                 materials: materials.values.sorted { $0.path < $1.path },
                 unresolvedMaterials: unresolvedMaterials.values.sorted { $0.path < $1.path },
                 issues: issues,

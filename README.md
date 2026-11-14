@@ -210,6 +210,19 @@ Malformed bound animation is rejected instead of falling back to a rest pose.
 Issues report that the rig and animation were omitted. Unbakeable meshes,
 blend-shape deformation and other animated mesh attributes are skipped explicitly.
 Independent usable meshes can survive in the same file.
+
+Hosts can pass `includeSkeletalAnimation: true` to retain classic linear
+vertex-weighted skeletal clips with bind positions, normals and joint influences.
+Each matching mesh part has a `skin` and its geometry describes the first pose in
+skeleton space. Use the corresponding rig's `worldTransform` for those parts and
+sample `jointMatrices(at:)` in seconds relative to the authored stage start.
+Rigid bindings, other skinning methods and unsupported vertex layouts retain the
+static extraction policy and are reported through the issue ledger.
+Pass `includeMappedSkeletons: true` to retain the bind mesh, reference rig and
+authored Skeleton `customData.coMotionJointMap` independently of a baked clip.
+`skeletons` is keyed by the same source path as each mesh skin. A mapped part's
+geometry uses skeleton space and the rig's `worldTransform`. The consuming app
+validates the map version and interprets the source joint indices.
 Transform animation is sampled at the source start time, with an issue stating
 that animation was not imported. Cameras/lights and other recognized unsupported
 scene components are reported; their usable transform hierarchy can remain.
