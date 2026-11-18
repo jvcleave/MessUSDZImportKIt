@@ -59,6 +59,11 @@ public struct USDZSkeletalRig: Codable, Sendable
             return (lower * trackCount, upper * trackCount, Float((time - times[lower]) / (times[upper] - times[lower])))
         }
 
+        func sample(_ interval: (first: Int, last: Int, fraction: Float), track: Int) -> SIMD4<Float>
+        {
+            simd_mix(values[interval.first + track], values[interval.last + track], SIMD4(repeating: interval.fraction))
+        }
+
         func isValid(trackCount: Int) -> Bool
         {
             (1 ... 16384).contains(times.count) && values.count == times.count * trackCount
@@ -78,6 +83,26 @@ public struct USDZSkeletalRig: Codable, Sendable
 
     public var worldTransform: simd_float4x4 { placement.matrix }
     public var jointCount: Int { joints.count }
+    public var translationKeyTimes: [TimeInterval] { translations.times }
+    public var rotationKeyTimes: [TimeInterval] { rotations.times }
+
+    /// Whether the first root joint has a changing translation.
+    public var hasRootMotion: Bool
+    {
+        guard let track = joints.first?.track else { return false }
+        let first = translations.values[track]
+        return stride(from: track + trackCount, to: translations.values.count, by: trackCount)
+            .contains { translations.values[$0] != first }
+    }
+
+    /// Samples the first root joint's authored translation in skeleton space.
+    public func rootTranslation(at seconds: TimeInterval) -> SIMD3<Float>?
+    {
+        guard seconds.isFinite, let track = joints.first?.track else { return nil }
+        let interval = translations.interval(seconds, trackCount: trackCount)
+        let value = translations.sample(interval, track: track)
+        return SIMD3(value.x, value.y, value.z)
+    }
 
     /// Used when admitting persisted skeletal payloads on a document worker.
     public var isValid: Bool
@@ -113,9 +138,9 @@ public struct USDZSkeletalRig: Codable, Sendable
             var matrix = joint.restTransform.matrix
             if let track = joint.track
             {
-                let p = simd_mix(translations.values[translation.first + track], translations.values[translation.last + track], SIMD4(repeating: translation.fraction))
+                let p = translations.sample(translation, track: track)
                 let q = simd_slerp(simd_quatf(vector: rotations.values[rotation.first + track]), simd_quatf(vector: rotations.values[rotation.last + track]), rotation.fraction)
-                let s = simd_mix(scales.values[scale.first + track], scales.values[scale.last + track], SIMD4(repeating: scale.fraction))
+                let s = scales.sample(scale, track: track)
                 matrix = simd_float4x4(q)
                 matrix.columns.0 *= s.x
                 matrix.columns.1 *= s.y

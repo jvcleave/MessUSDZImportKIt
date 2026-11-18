@@ -118,6 +118,14 @@ the native reader and Model I/O
 also read the URL. Security-scoped access, staging, persistence, thumbnails,
 rendering and external attribution such as Sketchfab metadata belong to the host.
 
+Hosts that generate a self-contained USDA layer can package it with
+`USDZLayerArchive.write(layer:images:workspace:destination:)`. Reference each
+image as `./textures/imageN.png` or `./textures/imageN.jpg`, using its zero-based
+position in the supplied image array. The bundled OpenUSD library writes a
+binary root layer and embeds the original image bytes. Supply a fresh private
+workspace on the destination volume, clean it up on return or failure, and
+choose a new destination file. The caller owns source-format interpretation.
+
 Results use meters and a right-handed Y-up coordinate system. Root transforms
 carry the source-axis conversion; local mesh positions and translations are
 scaled into meters. UVs retain the source bottom-left origin; decoded straight-alpha
@@ -148,7 +156,10 @@ reflectance. `USDZMaterial.specularColor` is non-nil for the specular workflow;
 hosts must honor that value and any `specularColor` texture binding. Authored
 specular glossiness is expressed as roughness using `1 - glossiness`, retaining
 texture channel, color space, wrapping and the transformed reader scale/bias.
-Conflicting authored roughness and glossiness are reported as unresolved.
+Conflicting authored roughness and glossiness are reported as unresolved. Meshes and materials use an authored USD `displayName` when available.
+Material bindings use the composed prim path, so two materials can share a
+display label. Marked unlit materials retain an authored scalar metallic value
+for editing while the shader continues to use its zero-specular response.
 
 Meshes retain optional raw RGBA vertex colors, including USD display opacity.
 Material `usesVertexColors`/`usesVertexOpacity` flags indicate whether the standard
@@ -202,6 +213,11 @@ native instances skip their subtree because child transforms cannot be preserved
 safely. Ancestor nodes remain available to support the surviving hierarchy.
 Bounds and geometry counts cover only surviving mesh parts.
 
+Mesh labels use the authored USD `displayName` or the mesh prim name.
+`USDZMeshPart.displayName` adds a part ordinal when several imported parts
+come from one mesh. Use `USDZNode.sourcePath` and `USDZMeshPart.name` to relate
+diagnostics to the source and the native part.
+
 Skeletal meshes with valid bindings are baked by bundled OpenUSD at the authored
 start time. A temporary USD geometry stage freezes verified deformed points,
 normals and rigid transforms; Model I/O then extracts static values. Validation
@@ -248,7 +264,8 @@ payload budget. Hosts must bound staging before allocating source bytes.
 | Prepared geometry file | 256 MiB | 512 MiB |
 | Nodes | 4,096 | 100,000 |
 | Composed prims, including materials/shaders | 8,192 | 100,000 |
-| Vertices per mesh | 100,000 | 2,000,000 |
+| Authored points per skinned mesh during pose baking | 200,000 | 200,000 |
+| Extracted vertices per mesh | 100,000 | 2,000,000 |
 | Indices per mesh part | 600,000 | 6,000,000 |
 | Texture edge | 4,096 px | 8,192 px |
 | Encoded image | 32 MiB | 128 MiB |

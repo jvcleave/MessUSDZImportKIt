@@ -4,6 +4,7 @@
 #include <pxr/usd/sdf/attributeSpec.h>
 #include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/zipFile.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/primRange.h>
@@ -104,11 +105,10 @@ static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPa
             VtArray<UsdSkelSkinningQuery> targets;
             for (const auto &query : binding.GetSkinningTargets()) {
                 if (!query.GetPrim().IsA<UsdGeomMesh>() || query.GetPrim().IsInstance() || query.GetPrim().IsInstanceProxy() || query.HasBlendShapes()) continue;
-                // Match the existing mesh capacity before asking the baker to
-                // allocate deformed arrays. Final split-vertex limits remain in Swift.
+                // Bound pose baking before allocating deformed arrays.
                 VtVec3fArray points;
                 if (!UsdGeomMesh(query.GetPrim()).GetPointsAttr().Get(&points, UsdTimeCode(time))) continue;
-                if (points.size() > 100000) throw std::runtime_error("The model exceeds the supported import capacity.");
+                if (points.size() > 200'000) throw std::runtime_error("The model exceeds the supported import capacity.");
                 targets.push_back(query);
             }
             if (!targets.empty()) parms.bindings.emplace_back(binding.GetSkeleton(), targets);
@@ -173,14 +173,50 @@ static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPa
     return paths;
 }
 
+static void registerSchemas(const char *resourcePath) {
+    static std::once_flag resources;
+    std::call_once(resources, [resourcePath] {
+        PlugRegistry::GetInstance().RegisterPlugins(std::string(resourcePath) + "/plugInfo.json");
+    });
+}
+
+MUSDResult MUSDPackLayer(const char *text, const char *resourcePath, const char *workspace, const char *imageFormats) {
+    if (!text || !resourcePath || !workspace || !imageFormats) return failure("Missing USDZ packaging arguments.");
+    try {
+        registerSchemas(resourcePath);
+        TfErrorMark errors;
+        auto layer = SdfLayer::CreateAnonymous("model.usda");
+        const std::string root = std::string(workspace) + "/";
+        if (!layer || !layer->ImportFromString(text) || !layer->Export(root + "model.usdc")) {
+            errors.Clear();
+            return failure("OpenUSD could not encode the authored layer.");
+        }
+        auto archive = SdfZipFileWriter::CreateNew(root + "candidate.usdz");
+        if (!archive || archive.AddFile(root + "model.usdc", "model.usdc").empty())
+            return failure("Could not store the USDZ root layer.");
+        for (size_t i = 0; imageFormats[i]; ++i) {
+            const char format = imageFormats[i];
+            if (format != 'p' && format != 'j') return failure("Unknown embedded image format.");
+            const std::string name = "textures/image" + std::to_string(i) + (format == 'p' ? ".png" : ".jpg");
+            if (archive.AddFile(root + name, name).empty()) return failure("Could not store a USDZ texture.");
+        }
+        if (!archive.Save() || !errors.IsClean()) {
+            errors.Clear();
+            return failure("OpenUSD could not finish the USDZ package.");
+        }
+        return {};
+    } catch (const std::exception &error) {
+        return failure(error.what());
+    } catch (...) {
+        return failure("The native USDZ writer failed.");
+    }
+}
+
 static MUSDResult prepare(const char *filePath, const char *resourcePath, const char *geometryPath,
                           size_t maximumBytes, size_t maximumGeometryBytes) {
     try {
         if (!filePath || !resourcePath || maximumBytes == 0) return failure("Invalid native reader arguments.");
-        static std::once_flag resources;
-        std::call_once(resources, [resourcePath] {
-            PlugRegistry::GetInstance().RegisterPlugins(std::string(resourcePath) + "/plugInfo.json");
-        });
+        registerSchemas(resourcePath);
         TfErrorMark errors;
         auto stage = UsdStage::Open(filePath);
         if (!stage) {

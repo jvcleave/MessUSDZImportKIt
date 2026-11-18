@@ -140,15 +140,26 @@ public actor USDZImporter
             }
             stage = .validating
             await progress(stage)
+            var partCountsByMeshPath: [String: Int] = [:]
+            for node in extraction.nodes where node.parts.isEmpty == false
+            {
+                try Task.checkCancellation()
+                guard let meshPath = description.meshPath(node.nativePath)
+                else { throw USDZImportError.invalidGeometry(node.nativePath) }
+                partCountsByMeshPath[meshPath, default: 0] += node.parts.count
+            }
+            var partOrdinalsByMeshPath: [String: Int] = [:]
             var nodes: [USDZNode] = []
             for node in extraction.nodes
             {
                 try Task.checkCancellation()
+                let mesh = description.meshPath(node.nativePath).flatMap { description.meshes[$0] }
                 var parts: [USDZMeshPart] = []
                 for part in node.parts
                 {
-                    guard let meshPath = description.meshPath(node.nativePath), let plan = description.meshes[meshPath]
+                    guard let plan = mesh
                     else { throw USDZImportError.invalidGeometry(node.nativePath) }
+                    let meshPath = plan.path
                     var materialPath: String?
                     if plan.bindingIssue == nil
                     {
@@ -197,10 +208,25 @@ public actor USDZImporter
                             issues.append(USDZImportIssue(stage: .validating, sourcePath: path, disposition: .materialUnresolved, reason: reason))
                         }
                     }
-                    parts.append(USDZMeshPart(name: part.name, materialPath: materialPath, isDoubleSided: plan.isDoubleSided, geometry: part.geometry, skin: part.skin))
+                    let displayName: String
+                    if partCountsByMeshPath[meshPath, default: 0] > 1
+                    {
+                        let ordinal = partOrdinalsByMeshPath[meshPath, default: 0] + 1
+                        partOrdinalsByMeshPath[meshPath] = ordinal
+                        displayName = "\(plan.displayName) - Part \(ordinal)"
+                    }
+                    else { displayName = plan.displayName }
+                    parts.append(USDZMeshPart(
+                        name: part.name,
+                        displayName: displayName,
+                        materialPath: materialPath,
+                        isDoubleSided: plan.isDoubleSided,
+                        geometry: part.geometry,
+                        skin: part.skin
+                    ))
                 }
-                let sourcePath = description.meshPath(node.nativePath) ?? node.nativePath
-                let name = description.meshDisplayNames[sourcePath] ?? node.name
+                let sourcePath = mesh?.path ?? node.nativePath
+                let name = mesh?.displayName ?? node.name
                 nodes.append(USDZNode(id: node.id, parentID: node.parentID, name: name, sourcePath: node.nativePath, attribution: description.meshAttributions[sourcePath] ?? [], isEnabled: node.isEnabled, localTransform: node.localTransform, parts: parts))
             }
             try Task.checkCancellation()

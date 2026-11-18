@@ -41,6 +41,7 @@ public struct USDZMaterial: Sendable
 struct USDMeshDescription: Sendable
 {
     let path: String
+    let displayName: String
     let isDoubleSided: Bool
     let materialPaths: [String]
     let skipReason: USDZImportError?
@@ -56,7 +57,6 @@ struct USDStageDescription: Sendable
     let meshes: [String: USDMeshDescription]
     let skinnableMeshPaths: Set<String>
     let jointMaps: [String: USDZSkeleton.JointMap]
-    let meshDisplayNames: [String: String]
     let meshAttributions: [String: [String]]
     let issues: [USDZImportIssue]
     let title: String?
@@ -273,7 +273,7 @@ actor USDStageReader
         var provenance: [String: Value] = [:]
         var prims: [String: Prim] = [:]
         var jointMaps: [String: USDZSkeleton.JointMap] = [:]
-        var meshDisplayNames: [String: String] = [:]
+        var displayNames: [String: String] = [:]
         var meshAttributions: [String: [String]] = [:]
         var primCount = 0
 
@@ -367,17 +367,14 @@ actor USDStageReader
                     var opening = try lexer.next(skipNewlines: true)
                     if case let .group(40, metadata)? = opening
                     {
-                        if includeMappedSkeletons
-                        {
-                            if childType == "Skeleton",
-                               let map = try Self.readJointMap(metadata)
-                            { jointMaps[childPath] = map }
-                            if childType == "Mesh"
-                            {
-                                meshDisplayNames[childPath] = Self.text(try assignments(metadata)["displayName"])
-                                meshAttributions[childPath] = try Self.readMeshAttribution(metadata)
-                            }
-                        }
+                        if childType == "Mesh" || childType == "Material",
+                           let fields = try? assignments(metadata),
+                           let label = Self.text(fields["displayName"])?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty
+                        { displayNames[childPath] = label }
+                        if includeMappedSkeletons, childType == "Mesh"
+                        { meshAttributions[childPath] = try Self.readMeshAttribution(metadata) }
+                        else if includeMappedSkeletons, childType == "Skeleton", let map = try Self.readJointMap(metadata)
+                        { jointMaps[childPath] = map }
                         opening = try lexer.next(skipNewlines: true)
                     }
                     guard case .symbol(123)? = opening
@@ -656,15 +653,23 @@ actor USDStageReader
                           base == .zero, maps["diffuseColor"] == nil, diffusePrimvar == false
                     else { throw USDZImportError.unsupportedContent("unlit marker requires zero diffuse and specular response") }
                 }
+                // A marked unlit material can retain an authored metallic scalar
+                // for editing while the zero-specular workflow controls rendering.
+                let metallic: Float
+                if isUnlit, shader.properties["inputs:metallic.connect"] == nil
+                { metallic = Float(try Self.number(shader.properties["inputs:metallic"], defaultValue: 0)) }
+                else if usesSpecular { metallic = 0 }
+                else if maps["metallic"] != nil { metallic = 1 }
+                else { metallic = Float(try Self.number(shader.properties["inputs:metallic"], defaultValue: 0)) }
                 let material = USDZMaterial(
                     path: prim.path,
-                    name: String(prim.path.split(separator: "/").last ?? ""),
+                    name: displayNames[prim.path] ?? String(prim.path.split(separator: "/").last ?? ""),
                     isUnlit: isUnlit,
                     usesVertexColors: usesColors,
                     usesVertexOpacity: usesOpacity,
                     sourceColorFactor: hasVertexFactor ? vertexFactor : nil,
                     baseColor: base,
-                    metallic: usesSpecular ? 0 : (maps["metallic"] == nil ? Float(try Self.number(shader.properties["inputs:metallic"], defaultValue: 0)) : 1),
+                    metallic: metallic,
                     specularColor: specularColor,
                     roughness: roughness,
                     opacity: usesOpacity && maps["opacity"] == nil ? vertexFactor.w : (maps["opacity"] == nil ? Float(try Self.number(shader.properties["inputs:opacity"], defaultValue: 1)) : 1),
@@ -683,7 +688,7 @@ actor USDStageReader
             }
             catch let reason as USDZImportError
             {
-                unresolvedMaterials[prim.path] = USDZUnresolvedMaterial(path: prim.path, name: String(prim.path.split(separator: "/").last ?? ""), reason: reason)
+                unresolvedMaterials[prim.path] = USDZUnresolvedMaterial(path: prim.path, name: displayNames[prim.path] ?? String(prim.path.split(separator: "/").last ?? ""), reason: reason)
                 issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .materialUnresolved, reason: reason))
             }
         }
@@ -798,7 +803,15 @@ actor USDStageReader
                     issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .materialUnresolved, reason: reason))
                 }
             }
-            meshes[prim.path] = USDMeshDescription(path: prim.path, isDoubleSided: doubleSided, materialPaths: materialPaths.sorted(), skipReason: skipReason, bindingIssue: bindingIssue)
+            let displayName = displayNames[prim.path] ?? String(prim.path.split(separator: "/").last ?? "Mesh")
+            meshes[prim.path] = USDMeshDescription(
+                path: prim.path,
+                displayName: displayName,
+                isDoubleSided: doubleSided,
+                materialPaths: materialPaths.sorted(),
+                skipReason: skipReason,
+                bindingIssue: bindingIssue
+            )
         }
         var exportMetadata: Data?
         if let encoded = Self.text(provenance["messEarthKitExport"])
@@ -814,7 +827,6 @@ actor USDStageReader
             meshes: meshes,
             skinnableMeshPaths: skinnableMeshPaths,
             jointMaps: jointMaps,
-            meshDisplayNames: meshDisplayNames,
             meshAttributions: meshAttributions,
             issues: issues,
             title: Self.text(provenance["title"]),

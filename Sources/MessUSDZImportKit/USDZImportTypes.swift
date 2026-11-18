@@ -48,7 +48,10 @@ public struct USDZMesh: Sendable
 
 public struct USDZMeshPart: Sendable
 {
+    /// The native part name used in source diagnostics.
     public let name: String
+    /// The USD mesh label, with an ordinal when several parts share that mesh.
+    public let displayName: String
     /// An authored binding may point to unresolvedMaterials. Nil means no safe binding was established.
     public let materialPath: String?
     public let isDoubleSided: Bool
