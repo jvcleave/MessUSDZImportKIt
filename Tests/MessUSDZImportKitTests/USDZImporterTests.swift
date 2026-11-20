@@ -59,6 +59,33 @@ struct USDZImporterTests
         _ = try await reader.read(sourceURL: source, geometryURL: geometry, limits: USDZImportLimits(maximumStagePrims: 2))
     }
 
+    @Test func readsQuotedMultilineMeshCreditsFromComposedLayer() async throws
+    {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZCredits-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("credits.usda")
+        try Data(#"""
+        #usda 1.0
+        def Mesh "Fitted" (
+            customData = {
+                string[] attribution = ["Creator", 'Credit "A"', '''License
+        The "Work" includes [surface] and (rig).
+        End of notice.''']
+            }
+        )
+        {
+        }
+        """#.utf8).write(to: source)
+        let stage = try await USDStageReader().read(
+            sourceURL: source,
+            geometryURL: directory.appendingPathComponent("geometry.usdc"),
+            limits: USDZImportLimits(),
+            includeMappedSkeletons: true
+        )
+        #expect(stage.meshAttributions["/Fitted"] == ["Creator", "Credit \"A\"", "License\nThe \"Work\" includes [surface] and (rig).\nEnd of notice."])
+    }
+
     @Test func readsSignedJointMapFromComposedSkeletonMetadata() async throws
     {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZJointMap-" + UUID().uuidString)

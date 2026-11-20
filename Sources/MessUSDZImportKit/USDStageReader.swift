@@ -141,7 +141,7 @@ actor USDStageReader
                     while index < bytes.count, bytes[index] != 10 { index += 1 }
                     continue
                 }
-                if byte == 34 { return .text(try readQuoted()) }
+                if byte == 34 || byte == 39 { return .text(try readQuoted()) }
                 if byte == 60 || byte == 64
                 {
                     index += 1
@@ -168,7 +168,7 @@ actor USDStageReader
                 while index < bytes.count
                 {
                     let current = bytes[index]
-                    if current <= 32 || [UInt8(34), 35, 40, 41, 91, 93, 123, 125, 61, 44, 59, 60, 64].contains(current) { break }
+                    if current <= 32 || [UInt8(34), 35, 39, 40, 41, 91, 93, 123, 125, 61, 44, 59, 60, 64].contains(current) { break }
                     index += 1
                 }
                 guard index > start else { throw USDZImportError.unsupportedContent("USD syntax") }
@@ -179,17 +179,18 @@ actor USDStageReader
 
         mutating func readQuoted() throws -> String
         {
-            let triple = index + 2 < bytes.count && bytes[index + 1] == 34 && bytes[index + 2] == 34
+            let quote = bytes[index]
+            let triple = index + 2 < bytes.count && bytes[index + 1] == quote && bytes[index + 2] == quote
             index += triple ? 3 : 1
             var result: [UInt8] = []
             while index < bytes.count
             {
                 let byte = bytes[index]
-                if byte == 34
+                if byte == quote
                 {
                     if triple
                     {
-                        if index + 2 < bytes.count && bytes[index + 1] == 34 && bytes[index + 2] == 34
+                        if index + 2 < bytes.count && bytes[index + 1] == quote && bytes[index + 2] == quote
                         { index += 3; return String(decoding: result, as: UTF8.self) }
                     }
                     else { index += 1; return String(decoding: result, as: UTF8.self) }
@@ -218,7 +219,7 @@ actor USDStageReader
             while index < bytes.count
             {
                 let byte = bytes[index]
-                if byte == 34 { _ = try readQuoted(); continue }
+                if byte == 34 || byte == 39 { _ = try readQuoted(); continue }
                 if byte == 64 || byte == 60
                 {
                     let end: UInt8 = byte == 64 ? 64 : 62
