@@ -59,6 +59,7 @@ struct USDStageDescription: Sendable
     let jointMaps: [String: USDZSkeleton.JointMap]
     let meshAttributions: [String: [String]]
     let issues: [USDZImportIssue]
+    let defaultPrimDisplayName: String?
     let title: String?
     let author: String?
     let license: String?
@@ -274,6 +275,7 @@ actor USDStageReader
         var prims: [String: Prim] = [:]
         var jointMaps: [String: USDZSkeleton.JointMap] = [:]
         var displayNames: [String: String] = [:]
+        var defaultPrimPath: String?
         var meshAttributions: [String: [String]] = [:]
         var primCount = 0
 
@@ -367,7 +369,7 @@ actor USDStageReader
                     var opening = try lexer.next(skipNewlines: true)
                     if case let .group(40, metadata)? = opening
                     {
-                        if childType == "Mesh" || childType == "Material",
+                        if childPath == defaultPrimPath || childType == "Mesh" || childType == "Material",
                            let fields = try? assignments(metadata),
                            let label = Self.text(fields["displayName"])?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty
                         { displayNames[childPath] = label }
@@ -427,6 +429,8 @@ actor USDStageReader
             if case let .group(40, header) = token
             {
                 stage = try assignments(header)
+                if let name = Self.text(stage["defaultPrim"]), !name.isEmpty
+                { defaultPrimPath = name.hasPrefix("/") ? name : "/" + name }
                 var headerLexer = Lexer(bytes: Array(header.dropFirst().dropLast()))
                 while let member = try headerLexer.next(skipNewlines: true)
                 {
@@ -829,6 +833,7 @@ actor USDStageReader
             jointMaps: jointMaps,
             meshAttributions: meshAttributions,
             issues: issues,
+            defaultPrimDisplayName: defaultPrimPath.flatMap { displayNames[$0] },
             title: Self.text(provenance["title"]),
             author: Self.text(provenance["author"]),
             license: Self.text(provenance["copyright"]),

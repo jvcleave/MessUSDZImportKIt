@@ -123,6 +123,8 @@ public struct USDZUnresolvedMaterial: Sendable
 public struct USDZImportResult: Sendable
 {
     public let sourceFileName: String
+    /// The authored display name of the stage's default prim, when nonblank.
+    public let defaultPrimDisplayName: String?
     public let title: String?
     public let author: String?
     public let license: String?

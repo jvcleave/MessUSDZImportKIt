@@ -232,6 +232,7 @@ public actor USDZImporter
             try Task.checkCancellation()
             return USDZImportResult(
                 sourceFileName: sourceURL.lastPathComponent,
+                defaultPrimDisplayName: description.defaultPrimDisplayName,
                 title: description.title,
                 author: description.author,
                 license: description.license,
