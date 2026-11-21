@@ -131,6 +131,7 @@ public struct USDZImportResult: Sendable
     public let exportMetadataJSON: Data?
     public let sourceMetadata: USDZSourceMetadata
     public let nodes: [USDZNode]
+    public let cameras: [USDZCamera]
     public let skeletons: [String: USDZSkeleton]
     public let skeletalRigs: [String: USDZSkeletalRig]
     public let materials: [USDZMaterial]
@@ -228,6 +229,7 @@ struct USDGeometryExtraction: Sendable
 {
     let sourceMetadata: USDZSourceMetadata
     let nodes: [USDNativeNode]
+    let cameras: [USDZCamera]
     let skeletons: [String: USDZSkeleton]
     let skeletalRigs: [String: USDZSkeletalRig]
     let issues: [USDZImportIssue]
@@ -240,6 +242,7 @@ struct USDGeometryExtraction: Sendable
     init(
         sourceMetadata: USDZSourceMetadata,
         nodes: [USDNativeNode],
+        cameras: [USDZCamera],
         skeletons: [String: USDZSkeleton],
         skeletalRigs: [String: USDZSkeletalRig],
         issues: [USDZImportIssue],
@@ -253,6 +256,7 @@ struct USDGeometryExtraction: Sendable
     {
         self.sourceMetadata = sourceMetadata
         self.nodes = nodes
+        self.cameras = cameras
         self.skeletons = skeletons
         self.skeletalRigs = skeletalRigs
         self.issues = issues

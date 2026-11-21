@@ -20,7 +20,8 @@ public actor USDZImporter
     /// available and images is empty. Hosts must omit image-map rendering too.
     /// Opt in to preserving supported skeletal animation and its bind data.
     /// Mapped skeletons can be retained independently of animation samples.
-    public func importFile(_ sourceURL: URL, loadTextureImages: Bool = true, includeSkeletalAnimation: Bool = false, includeMappedSkeletons: Bool = false, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
+    /// Opt in to returning centered embedded cameras in stage coordinates.
+    public func importFile(_ sourceURL: URL, loadTextureImages: Bool = true, includeSkeletalAnimation: Bool = false, includeMappedSkeletons: Bool = false, includeCameras: Bool = false, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
     {
         do
         {
@@ -28,7 +29,15 @@ public actor USDZImporter
             try Task.checkCancellation()
             return try await fileAccess.withTemporaryDirectory
             { directory in
-                try await self.importFile(sourceURL, geometryURL: directory.appendingPathComponent("pose.usdc"), loadTextureImages: loadTextureImages, includeSkeletalAnimation: includeSkeletalAnimation, includeMappedSkeletons: includeMappedSkeletons, progress: progress)
+                try await self.importFile(
+                    sourceURL,
+                    geometryURL: directory.appendingPathComponent("pose.usdc"),
+                    loadTextureImages: loadTextureImages,
+                    includeSkeletalAnimation: includeSkeletalAnimation,
+                    includeMappedSkeletons: includeMappedSkeletons,
+                    includeCameras: includeCameras,
+                    progress: progress
+                )
             }
         }
         catch is CancellationError { throw CancellationError() }
@@ -36,7 +45,7 @@ public actor USDZImporter
         catch { throw USDZImportFailure(stage: .reading, reason: .operationFailed(error.localizedDescription), issues: []) }
     }
 
-    private func importFile(_ sourceURL: URL, geometryURL: URL, loadTextureImages: Bool, includeSkeletalAnimation: Bool, includeMappedSkeletons: Bool, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
+    private func importFile(_ sourceURL: URL, geometryURL: URL, loadTextureImages: Bool, includeSkeletalAnimation: Bool, includeMappedSkeletons: Bool, includeCameras: Bool, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
     {
         var stage = USDZImportStage.reading
         var issues: [USDZImportIssue] = []
@@ -54,7 +63,7 @@ public actor USDZImporter
             try Task.checkCancellation()
             stage = .stage
             await progress(stage)
-            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, includeMappedSkeletons: includeMappedSkeletons)
+            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, includeMappedSkeletons: includeMappedSkeletons, includeCameras: includeCameras)
             issues = description.issues
             stage = .geometry
             await progress(stage)
@@ -239,6 +248,7 @@ public actor USDZImporter
                 exportMetadataJSON: description.exportMetadataJSON,
                 sourceMetadata: description.metadata,
                 nodes: nodes,
+                cameras: extraction.cameras,
                 skeletons: extraction.skeletons,
                 skeletalRigs: extraction.skeletalRigs,
                 materials: materials.values.sorted { $0.path < $1.path },

@@ -350,6 +350,53 @@ struct USDZImporterTests
         #expect(result.nodes.compactMap(\.parentID).allSatisfy { nodeIDs.contains($0) })
     }
 
+    @Test func retainsCameraPoseAndLensInBinarySkinnedArchive() async throws
+    {
+        let fixture = try #require(Bundle.module.url(forResource: "posed-skinning", withExtension: "usda", subdirectory: "Fixtures"))
+        var layer = try String(contentsOf: fixture, encoding: .utf8)
+        let closingBrace = try #require(layer.lastIndex(of: "}"))
+        layer.insert(contentsOf: """
+            def Camera "SourceCamera" (displayName = "Source Camera")
+            {
+                float focalLength = 50
+                float horizontalAperture = 200
+                float verticalAperture = 100
+                float2 clippingRange = (0.02, 100)
+                double3 xformOp:translate = (2, 3, 4)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }
+            def Camera "OffCenter"
+            {
+                float horizontalApertureOffset = 2
+            }
+
+        """, at: closingBrace)
+        let authoredLayer = layer
+        let files = FixtureFiles()
+        try await files.withTemporaryDirectory
+        { directory in
+            let url = directory.appendingPathComponent("Human.usdz")
+            try USDZLayerArchive.write(layer: authoredLayer, images: [], workspace: directory, destination: url)
+            let result = try await USDZImporter(fileAccess: files).importFile(url, includeSkeletalAnimation: true, includeCameras: true)
+            #expect(result.cameras.map(\.path) == ["/Root/SourceCamera"])
+            let camera = try #require(result.cameras.first)
+            #expect(camera.name == "Source Camera")
+            #expect(camera.worldTransform.columns.3 == SIMD4<Float>(1, 4, 2, 1))
+            guard case let .perspective(verticalFieldOfView) = camera.projection
+            else
+            {
+                Issue.record("The source camera should be perspective")
+                return
+            }
+            #expect(abs(verticalFieldOfView - 90) < 0.0001)
+            #expect(camera.aspectRatio == 2)
+            #expect(camera.nearClipMeters == 0.01)
+            #expect(camera.farClipMeters == 50)
+            #expect(result.issues.contains { $0.sourcePath == camera.path } == false)
+            #expect(result.issues.contains { $0.sourcePath == "/Root/OffCenter" && $0.disposition == .sceneContentSkipped })
+        }
+    }
+
     @Test func texturePixelOmissionRetainsBindingsWithoutDecodingCorruptImage() async throws
     {
         let url = try #require(Bundle.module.url(forResource: "mixed", withExtension: "usdz", subdirectory: "Fixtures"))

@@ -59,6 +59,7 @@ actor USDGeometryExtractor
             )
         }
         var nodes: [USDNativeNode] = []
+        var cameras: [String: USDZCamera] = [:]
         var usedRigs = Set<String>()
         var issues: [USDZImportIssue] = []
         var observedMeshPaths = Set<String>()
@@ -86,7 +87,7 @@ actor USDGeometryExtractor
                 issues.append(USDZImportIssue(stage: .geometry, sourcePath: nativePath, disposition: .subtreeSkipped, reason: .unsupportedContent("native instance")))
                 return
             }
-            if object is MDLCamera || object is MDLLight
+            if object is MDLLight || (object is MDLCamera && description.cameraLenses[nativePath] == nil)
             {
                 let alreadyReported = description.issues.contains { $0.sourcePath == nativePath && $0.disposition == .sceneContentSkipped }
                 if alreadyReported == false
@@ -137,6 +138,19 @@ actor USDGeometryExtractor
             {
                 issues.append(USDZImportIssue(stage: .geometry, sourcePath: nativePath, disposition: .subtreeSkipped, reason: reason))
                 return
+            }
+            if let lens = description.cameraLenses[nativePath], object is MDLCamera
+            {
+                var cameraWorld = sourceWorldTransform
+                cameraWorld.columns.3.x *= unitScale
+                cameraWorld.columns.3.y *= unitScale
+                cameraWorld.columns.3.z *= unitScale
+                cameraWorld = basis * cameraWorld
+                let determinant = simd_determinant(cameraWorld)
+                if Self.matrixIsFinite(cameraWorld), determinant.isFinite, determinant != 0
+                {
+                    cameras[nativePath] = USDZCamera(path: nativePath, name: lens.name, worldTransform: cameraWorld, projection: lens.projection, aspectRatio: lens.aspectRatio, nearClipMeters: lens.nearClipMeters, farClipMeters: lens.farClipMeters)
+                }
             }
             let nodeID = UUID()
             var parts: [USDNativeMeshPart] = []
@@ -328,9 +342,14 @@ actor USDGeometryExtractor
             try visit(object, parentID: nil, parentWorldTransform: matrix_identity_float4x4, depth: 0)
         }
         try Task.checkCancellation()
+        for path in description.cameraLenses.keys.sorted() where cameras[path] == nil
+        {
+            issues.append(USDZImportIssue(stage: .geometry, sourcePath: path, disposition: .sceneContentSkipped, reason: .unsupportedContent("no usable camera transform was extracted")))
+        }
         return USDGeometryExtraction(
             sourceMetadata: metadata,
             nodes: nodes,
+            cameras: cameras.values.sorted { $0.path < $1.path },
             skeletons: skeletalReader?.skeletons.filter { usedRigs.contains($0.key) } ?? [:],
             skeletalRigs: skeletalReader?.rigs.filter { usedRigs.contains($0.key) } ?? [:],
             issues: issues,

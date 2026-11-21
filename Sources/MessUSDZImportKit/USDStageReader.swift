@@ -55,6 +55,7 @@ struct USDStageDescription: Sendable
     let materials: [String: USDZMaterial]
     let unresolvedMaterials: [String: USDZUnresolvedMaterial]
     let meshes: [String: USDMeshDescription]
+    let cameraLenses: [String: USDZCameraLens]
     let skinnableMeshPaths: Set<String>
     let jointMaps: [String: USDZSkeleton.JointMap]
     let meshAttributions: [String: [String]]
@@ -257,7 +258,8 @@ actor USDStageReader
         sourceURL: URL,
         geometryURL: URL,
         limits: USDZImportLimits,
-        includeMappedSkeletons: Bool = false
+        includeMappedSkeletons: Bool = false,
+        includeCameras: Bool = false
     ) async throws -> USDStageDescription
     {
         try Task.checkCancellation()
@@ -370,7 +372,7 @@ actor USDStageReader
                     var opening = try lexer.next(skipNewlines: true)
                     if case let .group(40, metadata)? = opening
                     {
-                        if childPath == defaultPrimPath || childType == "Mesh" || childType == "Material",
+                        if childPath == defaultPrimPath || childType == "Mesh" || childType == "Material" || (includeCameras && childType == "Camera"),
                            let fields = try? assignments(metadata),
                            let label = Self.text(fields["displayName"])?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty
                         { displayNames[childPath] = label }
@@ -711,11 +713,21 @@ actor USDStageReader
         }
 
         var meshes: [String: USDMeshDescription] = [:]
+        var cameraLenses: [String: USDZCameraLens] = [:]
         var skinnableMeshPaths = Set<String>()
         for prim in orderedPrims
         {
             try Task.checkCancellation()
-            if ["SkelRoot", "Skeleton", "SkelAnimation", "NurbsPatch", "BasisCurves", "Points", "Camera", "Volume", "DistantLight", "DomeLight", "DiskLight", "RectLight", "SphereLight", "CylinderLight", "GeometryLight", "PortalLight"].contains(prim.type)
+            if includeCameras, prim.type == "Camera"
+            {
+                let name = displayNames[prim.path] ?? String(prim.path.split(separator: "/").last ?? "Camera")
+                do { cameraLenses[prim.path] = try Self.readCameraLens(prim, name: name, metersPerUnit: unit) }
+                catch let reason as USDZImportError
+                {
+                    issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: reason))
+                }
+            }
+            else if ["SkelRoot", "Skeleton", "SkelAnimation", "NurbsPatch", "BasisCurves", "Points", "Camera", "Volume", "DistantLight", "DomeLight", "DiskLight", "RectLight", "SphereLight", "CylinderLight", "GeometryLight", "PortalLight"].contains(prim.type)
             {
                 issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: .unsupportedContent(prim.type)))
             }
@@ -830,6 +842,7 @@ actor USDStageReader
             materials: materials,
             unresolvedMaterials: unresolvedMaterials,
             meshes: meshes,
+            cameraLenses: cameraLenses,
             skinnableMeshPaths: skinnableMeshPaths,
             jointMaps: jointMaps,
             meshAttributions: meshAttributions,
@@ -840,6 +853,53 @@ actor USDStageReader
             license: Self.text(provenance["copyright"]),
             exportMetadataJSON: exportMetadata
         )
+    }
+
+    private static func readCameraLens(_ prim: Prim, name: String, metersPerUnit: Double) throws -> USDZCameraLens
+    {
+        let properties = prim.properties
+        let lensKeys = ["projection", "horizontalAperture", "verticalAperture", "horizontalApertureOffset", "verticalApertureOffset", "focalLength", "clippingRange"]
+        guard lensKeys.allSatisfy({ properties[$0 + ".timeSamples"] == nil })
+        else { throw USDZImportError.unsupportedContent("animated camera lens") }
+
+        // Match the fallback values and tenths-of-a-scene-unit convention of UsdGeomCamera.
+        let width = try number(properties["horizontalAperture"], defaultValue: 20.955)
+        let height = try number(properties["verticalAperture"], defaultValue: 15.2908)
+        let offsetX = try number(properties["horizontalApertureOffset"], defaultValue: 0)
+        let offsetY = try number(properties["verticalApertureOffset"], defaultValue: 0)
+        guard offsetX == 0, offsetY == 0
+        else { throw USDZImportError.unsupportedContent("off-center camera aperture") }
+        let aspect = Float(width / height)
+        guard width > 0, height > 0, aspect.isFinite, aspect > 0
+        else { throw USDZImportError.unsupportedContent("invalid camera aperture") }
+
+        let clip: [Double]
+        if case let .numbers(values) = properties["clippingRange"] ?? .numbers([1, 1000000]), values.count == 2
+        { clip = values }
+        else { throw USDZImportError.unsupportedContent("invalid camera clipping range") }
+        let near = Float(clip[0] * metersPerUnit)
+        let far = Float(clip[1] * metersPerUnit)
+        guard near.isFinite, far.isFinite, near >= 0, near < far
+        else { throw USDZImportError.unsupportedContent("invalid camera clipping range") }
+
+        let projection: USDZCamera.Projection
+        switch text(properties["projection"] ?? .text("perspective"))
+        {
+            case "perspective":
+                let focalLength = try number(properties["focalLength"], defaultValue: 50)
+                let degrees = Float(2 * atan(height / (2 * focalLength)) * 180 / .pi)
+                guard focalLength > 0, degrees > 0, degrees < 180
+                else { throw USDZImportError.unsupportedContent("invalid camera focal length") }
+                projection = .perspective(verticalFieldOfViewDegrees: degrees)
+            case "orthographic":
+                let viewHeight = Float(height * 0.1 * metersPerUnit)
+                guard viewHeight.isFinite, viewHeight > 0
+                else { throw USDZImportError.unsupportedContent("invalid orthographic camera height") }
+                projection = .orthographic(viewHeightMeters: viewHeight)
+            default:
+                throw USDZImportError.unsupportedContent("unknown camera projection")
+        }
+        return USDZCameraLens(name: name, projection: projection, aspectRatio: aspect, nearClipMeters: near, farClipMeters: far)
     }
 
     private static func readJointMap(_ metadata: ArraySlice<UInt8>) throws -> USDZSkeleton.JointMap?

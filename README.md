@@ -245,9 +245,14 @@ authored Skeleton `customData.coMotionJointMap` independently of a baked clip.
 `skeletons` is keyed by the same source path as each mesh skin. A mapped part's
 geometry uses skeleton space and the rig's `worldTransform`. The consuming app
 validates the map version and interprets the source joint indices.
+Pass `includeCameras: true` to retain centered perspective and orthographic
+cameras. Each camera has an authored path and display name, a stage pose in
+Y-up meters, projection, aspect ratio, and clipping distances. Camera pose is
+sampled at the source start time. Animated lenses and off-center apertures are
+reported as skipped. Without this option, camera prims are reported as skipped.
 Transform animation is sampled at the source start time, with an issue stating
-that animation was not imported. Cameras/lights and other recognized unsupported
-scene components are reported; their usable transform hierarchy can remain.
+that animation was not imported. Lights and other recognized unsupported scene
+components are reported; their usable transform hierarchy can remain.
 Subdivision surfaces, left-handed meshes and unsupported geometry are also skipped.
 Material subsets are matched to native mesh parts only when their authored binding
 is unambiguous; otherwise geometry is retained with an unresolved assignment.
