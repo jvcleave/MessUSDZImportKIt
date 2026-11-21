@@ -180,14 +180,35 @@ static void registerSchemas(const char *resourcePath) {
     });
 }
 
+static bool writeBinaryLayer(const char *text, const std::string &destination) {
+    auto layer = SdfLayer::CreateAnonymous("model.usda");
+    return layer && layer->ImportFromString(text) && layer->Export(destination);
+}
+
+MUSDResult MUSDWriteBinaryLayer(const char *text, const char *resourcePath, const char *destination) {
+    if (!text || !resourcePath || !destination) return failure("Missing USD layer encoding arguments.");
+    try {
+        registerSchemas(resourcePath);
+        TfErrorMark errors;
+        if (!writeBinaryLayer(text, destination) || !errors.IsClean()) {
+            errors.Clear();
+            return failure("OpenUSD could not encode the authored layer.");
+        }
+        return {};
+    } catch (const std::exception &error) {
+        return failure(error.what());
+    } catch (...) {
+        return failure("The native USD layer encoder failed.");
+    }
+}
+
 MUSDResult MUSDPackLayer(const char *text, const char *resourcePath, const char *workspace, const char *imageFormats) {
     if (!text || !resourcePath || !workspace || !imageFormats) return failure("Missing USDZ packaging arguments.");
     try {
         registerSchemas(resourcePath);
         TfErrorMark errors;
-        auto layer = SdfLayer::CreateAnonymous("model.usda");
         const std::string root = std::string(workspace) + "/";
-        if (!layer || !layer->ImportFromString(text) || !layer->Export(root + "model.usdc")) {
+        if (!writeBinaryLayer(text, root + "model.usdc")) {
             errors.Clear();
             return failure("OpenUSD could not encode the authored layer.");
         }

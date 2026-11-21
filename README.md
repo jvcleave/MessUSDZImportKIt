@@ -33,6 +33,12 @@ records the source and artifact SHA-256 hashes, pinned dependency revisions,
 architecture and deployment target. Normal SwiftPM resolution uses the included
 local artifacts; no Git LFS setup or private release-asset authentication is needed.
 
+## Encode an authored USD layer
+
+`USDBinaryLayer.write(_:to:)` serializes an authored USDA layer as a USDC
+file through bundled OpenUSD. Call it on a file worker with a fresh staged
+destination. The caller supplies texture assets and publishes any final package.
+
 ## Rebuilding native artifacts
 
 Only maintainers changing native code need CMake and Python 3.12 or newer. The
