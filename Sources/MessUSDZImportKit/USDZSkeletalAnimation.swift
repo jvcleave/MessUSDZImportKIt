@@ -104,6 +104,26 @@ public struct USDZSkeletalRig: Codable, Sendable
         return SIMD3(value.x, value.y, value.z)
     }
 
+    public var hasRootRotation: Bool
+    {
+        guard let track = joints.first?.track else { return false }
+        let first = rotations.values[track]
+        return stride(from: track + trackCount, to: rotations.values.count, by: trackCount)
+            .contains { rotations.values[$0] != first && rotations.values[$0] != -first }
+    }
+
+    /// The first root joint's local rotation, on the same clock as skinning.
+    public func rootRotation(at seconds: TimeInterval) -> simd_quatf?
+    {
+        guard seconds.isFinite, let track = joints.first?.track else { return nil }
+        let sample = rotations.interval(seconds, trackCount: trackCount)
+        return simd_slerp(
+            simd_quatf(vector: rotations.values[sample.first + track]),
+            simd_quatf(vector: rotations.values[sample.last + track]),
+            sample.fraction
+        )
+    }
+
     /// Used when admitting persisted skeletal payloads on a document worker.
     public var isValid: Bool
     {
