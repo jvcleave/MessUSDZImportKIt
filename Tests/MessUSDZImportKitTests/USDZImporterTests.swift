@@ -59,6 +59,77 @@ struct USDZImporterTests
         _ = try await reader.read(sourceURL: source, geometryURL: geometry, limits: USDZImportLimits(maximumStagePrims: 2))
     }
 
+    @Test func importsInitiallyAbsentMocapSlotWithBlockedConfidence() async throws
+    {
+        let layer = """
+        #usda 1.0
+        (
+            defaultPrim = "MocapScene"
+            metersPerUnit = 1
+            upAxis = "Y"
+            startTimeCode = 0
+            endTimeCode = 4
+            timeCodesPerSecond = 24
+        )
+        def Xform "MocapScene" (
+            customData = { int mocapSceneVersion = 1 }
+        )
+        {
+            def SkelRoot "Mesh_01"
+            {
+                custom bool comotion:hasDetection.timeSamples = { 0: false, 2: true, 3: false }
+                custom float comotion:confidence.timeSamples = { 0: None, 2: 0.9, 3: None }
+                token visibility.timeSamples = { 0: "invisible", 2: "inherited", 3: "invisible" }
+                def Skeleton "Rig" (prepend apiSchemas = ["SkelBindingAPI"])
+                {
+                    uniform token[] joints = ["root"]
+                    uniform matrix4d[] bindTransforms = [((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1))]
+                    uniform matrix4d[] restTransforms = [((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1))]
+                    rel skel:animationSource = </MocapScene/Mesh_01/Rig/Motion>
+                    def SkelAnimation "Motion"
+                    {
+                        uniform token[] joints = ["root"]
+                        float3[] translations.timeSamples = { 0: [(0,0,0)], 2: [(1,0,0)], 4: [(2,0,0)] }
+                        quatf[] rotations = [(1,0,0,0)]
+                        half3[] scales.timeSamples = { 0: [(0,0,0)], 1: [(0,0,0)], 2: [(1,1,1)], 3: [(0,0,0)], 4: [(0,0,0)] }
+                    }
+                }
+                def Mesh "Body" (prepend apiSchemas = ["SkelBindingAPI"])
+                {
+                    uniform token subdivisionScheme = "none"
+                    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+                    int[] faceVertexCounts = [3]
+                    int[] faceVertexIndices = [0,1,2]
+                    normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1)] (interpolation = "vertex")
+                    int[] primvars:skel:jointIndices = [0,0,0] (interpolation = "vertex"
+                        elementSize = 1)
+                    float[] primvars:skel:jointWeights = [1,1,1] (interpolation = "vertex"
+                        elementSize = 1)
+                    rel skel:skeleton = </MocapScene/Mesh_01/Rig>
+                }
+            }
+        }
+        """
+        let files = FixtureFiles()
+        try await files.withTemporaryDirectory
+        { directory in
+            let url = directory.appendingPathComponent("MocapScene.usdz")
+            try USDZLayerArchive.write(layer: layer, images: [], workspace: directory, destination: url)
+            let importer = USDZImporter(fileAccess: files)
+            let result = try await importer.importFile(url, includeSkeletalAnimation: true)
+            let rig = try #require(result.skeletalRigs["/MocapScene/Mesh_01/Rig"])
+            let visibility = try #require(rig.visibility)
+            #expect(!visibility.isVisible(at: 0))
+            #expect(!visibility.isVisible(at: 2 / 24 - 0.0001))
+            #expect(visibility.isVisible(at: 2 / 24))
+            #expect(!visibility.isVisible(at: 3 / 24))
+            #expect(try abs(simd_determinant(rig.jointMatrices(at: 0)[0]) - 1) < 0.0001)
+            #expect(result.nodes.first { $0.sourcePath == "/MocapScene/Mesh_01" }?.isEnabled == true)
+            let staticResult = try await importer.importFile(url)
+            #expect(staticResult.nodes.first { $0.sourcePath == "/MocapScene/Mesh_01" }?.isEnabled == false)
+        }
+    }
+
     @Test func readsQuotedMultilineMeshCreditsFromComposedLayer() async throws
     {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZCredits-" + UUID().uuidString)
@@ -315,6 +386,104 @@ struct USDZImporterTests
         catch is CancellationError {}
         let directory = try #require(await files.lastDirectory)
         #expect(FileManager.default.fileExists(atPath: directory.path) == false)
+    }
+
+    @Test(arguments: [1, 2, 3, 4])
+    func preservesOptionalFaceRegionsInBinaryArchive(_ scenario: Int) async throws
+    {
+        let version = scenario == 2 ? 9 : 1
+        let ordinal = scenario == 3 ? 2 : 1
+        let digest = scenario == 4 ? String(repeating: "0", count: 64) : "f6519a72bd5e1da82035b3cd1f61f2c8b64d5457b859468add894912c66ef84a"
+        let layer = """
+        #usda 1.0
+        (
+            defaultPrim = "Human"
+            metersPerUnit = 1
+            upAxis = "Y"
+        )
+        def Xform "Human"
+        {
+            def Mesh "body" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                customData = {
+                    dictionary creator = {
+                        int regionVersion = \(version)
+                        int triangleCount = 2
+                        string triangleSHA256 = "\(digest)"
+                    }
+                }
+            )
+            {
+                uniform token subdivisionScheme = "none"
+                int[] faceVertexCounts = [3, 3]
+                int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+                normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (
+                    interpolation = "vertex"
+                )
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                rel material:binding = </Human/Base>
+                def GeomSubset "Face" (
+                    displayName = "Face"
+                    customData = {
+                        dictionary creator = {
+                            string regionID = "skin.face"
+                        }
+                    }
+                )
+                {
+                    uniform token elementType = "face"
+                    uniform token familyName = "creatorRegions"
+                    int[] indices = [\(ordinal)]
+                }
+            }
+            def Material "Base"
+            {
+                token outputs:surface.connect = </Human/Base/Preview.outputs:surface>
+                def Shader "Preview"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor = (0.38, 0.24, 0.12)
+                    token outputs:surface
+                }
+            }
+        }
+        """
+        let files = FixtureFiles()
+        try await files.withTemporaryDirectory
+        { directory in
+            let url = directory.appendingPathComponent("Human.usdz")
+            try USDZLayerArchive.write(layer: layer, images: [], workspace: directory, destination: url)
+            let result = try await USDZImporter(fileAccess: files).importFile(url)
+            let body = try #require(result.nodes.first { $0.sourcePath == "/Human/body" })
+            #expect(body.parts.count == 1)
+            let part = try #require(body.parts.first)
+            #expect(part.materialPath == "/Human/Base")
+            #expect(part.geometry.triangleIndices.count == 6)
+            if scenario == 1
+            {
+                let face = try #require(part.regions.first)
+                #expect(part.regions.count == 1)
+                #expect(face.id == "skin.face")
+                #expect(face.displayName == "Face")
+                #expect(face.triangleOrdinals == [1])
+                #expect(result.regionIssues.isEmpty)
+            }
+            else
+            {
+                #expect(part.regions.isEmpty)
+                let reason: USDZRegionIssue.Reason
+                switch scenario
+                {
+                    case 2: reason = .unsupportedVersion
+                    case 3: reason = .invalidMembership
+                    default: reason = .unmatchedTopology
+                }
+                #expect(result.regionIssues.map(\.reason) == [reason])
+            }
+        }
     }
 
     @Test func normalizesAuthoredUnitsAndAxis() async throws

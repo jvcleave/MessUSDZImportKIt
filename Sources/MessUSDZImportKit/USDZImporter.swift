@@ -69,7 +69,7 @@ public actor USDZImporter
             await progress(stage)
             let extraction = try await extractor.extractManagedModel(
                 sourceURL: description.geometryURL,
-                skeletalSourceURL: includeSkeletalAnimation || includeMappedSkeletons ? sourceURL : nil,
+                skeletalSourceURL: includeSkeletalAnimation || includeMappedSkeletons || !description.meshRegions.isEmpty ? sourceURL : nil,
                 includeSkeletalAnimation: includeSkeletalAnimation,
                 description: description,
                 limits: limits
@@ -158,6 +158,7 @@ public actor USDZImporter
                 partCountsByMeshPath[meshPath, default: 0] += node.parts.count
             }
             var partOrdinalsByMeshPath: [String: Int] = [:]
+            var regionIssues = description.regionIssues
             var nodes: [USDZNode] = []
             for node in extraction.nodes
             {
@@ -225,18 +226,31 @@ public actor USDZImporter
                         displayName = "\(plan.displayName) - Part \(ordinal)"
                     }
                     else { displayName = plan.displayName }
+                    var regions: [USDZMeshRegion] = []
+                    if let regionPlan = description.meshRegions[meshPath]
+                    {
+                        if partCountsByMeshPath[meshPath] == 1, try part.frozenRegionMatches || regionPlan.matches(part.geometry, skin: part.skin)
+                        { regions = regionPlan.regions }
+                        else if partCountsByMeshPath[meshPath] == 1 || partOrdinalsByMeshPath[meshPath] == 1
+                        { regionIssues.append(.init(sourcePath: meshPath, reason: .unmatchedTopology)) }
+                    }
                     parts.append(USDZMeshPart(
                         name: part.name,
                         displayName: displayName,
                         materialPath: materialPath,
                         isDoubleSided: plan.isDoubleSided,
                         geometry: part.geometry,
-                        skin: part.skin
+                        skin: part.skin,
+                        regions: regions
                     ))
                 }
                 let sourcePath = mesh?.path ?? node.nativePath
                 let name = mesh?.displayName ?? node.name
-                nodes.append(USDZNode(id: node.id, parentID: node.parentID, name: name, sourcePath: node.nativePath, attribution: description.meshAttributions[sourcePath] ?? [], isEnabled: node.isEnabled, localTransform: node.localTransform, parts: parts))
+                var isEnabled = node.isEnabled
+                if let visibility = description.mocapVisibility[sourcePath],
+                   extraction.skeletalRigs[sourcePath + "/Rig"] == nil
+                { isEnabled = isEnabled && visibility.isVisible(at: 0) }
+                nodes.append(USDZNode(id: node.id, parentID: node.parentID, name: name, sourcePath: node.nativePath, attribution: description.meshAttributions[sourcePath] ?? [], isEnabled: isEnabled, localTransform: node.localTransform, parts: parts))
             }
             try Task.checkCancellation()
             return USDZImportResult(
@@ -254,6 +268,7 @@ public actor USDZImporter
                 materials: materials.values.sorted { $0.path < $1.path },
                 unresolvedMaterials: unresolvedMaterials.values.sorted { $0.path < $1.path },
                 issues: issues,
+                regionIssues: regionIssues,
                 images: images,
                 bounds: extraction.bounds,
                 vertexCount: extraction.vertexCount,

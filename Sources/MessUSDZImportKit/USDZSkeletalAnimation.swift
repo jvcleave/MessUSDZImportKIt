@@ -74,6 +74,7 @@ public struct USDZSkeletalRig: Codable, Sendable
 
     public let animationPath: String
     public let duration: TimeInterval
+    public let visibility: USDZRigVisibility?
     let placement: Transform
     let joints: [Joint]
     let trackCount: Int
@@ -137,6 +138,7 @@ public struct USDZSkeletalRig: Codable, Sendable
             }
             && translations.isValid(trackCount: trackCount)
             && rotations.isValid(trackCount: trackCount)
+            && (visibility?.isValid ?? true)
             && scales.isValid(trackCount: trackCount)
             && rotations.values.allSatisfy { abs(simd_length_squared($0) - 1) < 0.001 }
             && scales.values.allSatisfy { $0.x > 0 && $0.y > 0 && $0.z > 0 }
@@ -176,13 +178,14 @@ public struct USDZSkeletalRig: Codable, Sendable
 
     private enum CodingKeys: String, CodingKey
     {
-        case animationPath, duration, placement, joints, trackCount, translations, rotations, scales
+        case animationPath, duration, placement, joints, trackCount, translations, rotations, scales, visibility
     }
 
-    init(animationPath: String, duration: TimeInterval, placement: Transform, joints: [Joint], trackCount: Int, translations: Channel, rotations: Channel, scales: Channel)
+    init(animationPath: String, duration: TimeInterval, placement: Transform, joints: [Joint], trackCount: Int, translations: Channel, rotations: Channel, scales: Channel, visibility: USDZRigVisibility? = nil)
     {
         self.animationPath = animationPath
         self.duration = duration
+        self.visibility = visibility
         self.placement = placement
         self.joints = joints
         self.trackCount = trackCount
@@ -196,6 +199,7 @@ public struct USDZSkeletalRig: Codable, Sendable
         let values = try decoder.container(keyedBy: CodingKeys.self)
         animationPath = try values.decode(String.self, forKey: .animationPath)
         duration = try values.decode(TimeInterval.self, forKey: .duration)
+        visibility = try values.decodeIfPresent(USDZRigVisibility.self, forKey: .visibility)
         placement = try values.decode(Transform.self, forKey: .placement)
         joints = try values.decode([Joint].self, forKey: .joints)
         trackCount = try values.decode(Int.self, forKey: .trackCount)
@@ -208,7 +212,7 @@ public struct USDZSkeletalRig: Codable, Sendable
     var byteCount: Int
     {
         joints.count * 160 + [translations, rotations, scales].reduce(0)
-        { $0 + $1.times.count * 8 + $1.values.count * 16 }
+        { $0 + $1.times.count * 8 + $1.values.count * 16 } + (visibility?.byteCount ?? 0)
     }
 
     private static func isFinite(_ value: SIMD4<Float>) -> Bool

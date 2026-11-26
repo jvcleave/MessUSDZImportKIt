@@ -47,7 +47,7 @@ actor USDGeometryExtractor
         }
         var skeletalReader: USDSkeletalGeometryReader?
         if let skeletalSourceURL, description.skinnableMeshPaths.isEmpty == false,
-           includeSkeletalAnimation || description.jointMaps.isEmpty == false
+           includeSkeletalAnimation || !description.jointMaps.isEmpty || !description.meshRegions.isEmpty
         {
             skeletalReader = USDSkeletalGeometryReader(
                 asset: MDLAsset(url: skeletalSourceURL),
@@ -55,7 +55,8 @@ actor USDGeometryExtractor
                 unitScale: unitScale,
                 start: metadata.sampleTime,
                 includeAnimation: includeSkeletalAnimation,
-                jointMaps: description.jointMaps
+                jointMaps: description.jointMaps,
+                mocapVisibility: description.mocapVisibility
             )
         }
         var nodes: [USDNativeNode] = []
@@ -165,8 +166,9 @@ actor USDGeometryExtractor
                         {
                             var mesh = frozenMesh
                             var animated: USDSkeletalGeometryReader.ReferencePose?
-                            if description.skinnableMeshPaths.contains(meshPath),
-                               let original = skeletalReader?.asset.object(atPath: meshPath) as? MDLMesh
+                            let original = description.skinnableMeshPaths.contains(meshPath)
+                                ? skeletalReader?.asset.object(atPath: meshPath) as? MDLMesh : nil
+                            if let original, includeSkeletalAnimation || !description.jointMaps.isEmpty
                             {
                                 do
                                 {
@@ -212,24 +214,7 @@ actor USDGeometryExtractor
                                 }
                                 colors = values
                             }
-                            var coordinates: [SIMD2<Float>]?
-                            if let attribute = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate, as: .float2)
-                            {
-                                guard Self.attributeIsValid(attribute: attribute, count: mesh.vertexCount, componentCount: 2)
-                                else { throw USDZImportError.invalidGeometry(mesh.name) }
-                                var values: [SIMD2<Float>] = []
-                                values.reserveCapacity(mesh.vertexCount)
-                                for vertexIndex in 0 ..< mesh.vertexCount
-                                {
-                                    if vertexIndex.isMultiple(of: 1024) { try Task.checkCancellation() }
-                                    let offset = vertexIndex * attribute.stride
-                                    let value = SIMD2<Float>(attribute.dataStart.loadUnaligned(fromByteOffset: offset, as: Float.self), attribute.dataStart.loadUnaligned(fromByteOffset: offset + 4, as: Float.self))
-                                    guard value.x.isFinite, value.y.isFinite
-                                    else { throw USDZImportError.invalidGeometry(mesh.name) }
-                                    values.append(value)
-                                }
-                                coordinates = values
-                            }
+                            let coordinates = try Self.readTextureCoordinates(mesh)
                             let normalizedPositions: [SIMD3<Float>]
                             if let animated { normalizedPositions = animated.positions }
                             else
@@ -294,7 +279,25 @@ actor USDGeometryExtractor
                                         partMinimum = simd_min(partMinimum, point)
                                         partMaximum = simd_max(partMaximum, point)
                                     }
-                                    parts.append(USDNativeMeshPart(name: submesh.name, materialName: submesh.material?.name, geometry: geometry, skin: animated?.skin))
+                                    var frozenRegionMatches = false
+                                    if animated == nil, submeshes.count == 1, let original,
+                                       let region = description.meshRegions[meshPath]
+                                    {
+                                        frozenRegionMatches = (try? Self.verifyFrozenRegion(
+                                            region,
+                                            original: original,
+                                            geometry: geometry,
+                                            maximumIndices: limits.maximumIndicesPerPart
+                                        )) == true
+                                        try Task.checkCancellation()
+                                    }
+                                    parts.append(USDNativeMeshPart(
+                                        name: submesh.name,
+                                        materialName: submesh.material?.name,
+                                        geometry: geometry,
+                                        skin: animated?.skin,
+                                        frozenRegionMatches: frozenRegionMatches
+                                    ))
                                     if let animated { usedRigs.insert(animated.skin.skeletonPath) }
                                     minimum = simd_min(minimum, partMinimum)
                                     maximum = simd_max(maximum, partMaximum)
@@ -352,7 +355,7 @@ actor USDGeometryExtractor
             cameras: cameras.values.sorted { $0.path < $1.path },
             skeletons: skeletalReader?.skeletons.filter { usedRigs.contains($0.key) } ?? [:],
             skeletalRigs: skeletalReader?.rigs.filter { usedRigs.contains($0.key) } ?? [:],
-            issues: issues,
+            issues: issues + (skeletalReader?.issues ?? []),
             observedMeshPaths: observedMeshPaths,
             minimum: SIMD3<Float>(x: minimum.x, y: minimum.y, z: minimum.z),
             maximum: SIMD3<Float>(x: maximum.x, y: maximum.y, z: maximum.z),
@@ -360,6 +363,50 @@ actor USDGeometryExtractor
             triangleCount: triangleCount,
             geometryByteCount: geometryByteCount
         )
+    }
+
+    /// Start-pose baking changes positions but retains the source triangle topology.
+    /// Validate the tag against the original bind mesh and compare the two native orders.
+    private static func verifyFrozenRegion(
+        _ region: USDMeshRegionPlan,
+        original: MDLMesh,
+        geometry: USDZMesh,
+        maximumIndices: Int
+    ) throws -> Bool
+    {
+        guard original.vertexCount == geometry.vertexCount,
+              let submeshes = original.submeshes as? [MDLSubmesh], submeshes.count == 1,
+              let coordinates = geometry.textureCoordinates,
+              try readTextureCoordinates(original) == coordinates,
+              let source = submeshes.first, try readIndices(source, maximumCount: maximumIndices) == geometry.triangleIndices
+        else { return false }
+        return try region.matches(
+            positions: readVectors(mesh: original, name: MDLVertexAttributePosition),
+            coordinates: coordinates,
+            indices: geometry.triangleIndices
+        )
+    }
+
+    private static func readTextureCoordinates(_ mesh: MDLMesh) throws -> [SIMD2<Float>]?
+    {
+        guard let attribute = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate, as: .float2)
+        else { return nil }
+        guard attributeIsValid(attribute: attribute, count: mesh.vertexCount, componentCount: 2)
+        else { throw USDZImportError.invalidGeometry(mesh.name) }
+        var values: [SIMD2<Float>] = []
+        values.reserveCapacity(mesh.vertexCount)
+        for vertexIndex in 0 ..< mesh.vertexCount
+        {
+            if vertexIndex.isMultiple(of: 1024) { try Task.checkCancellation() }
+            let offset = vertexIndex * attribute.stride
+            let value = SIMD2<Float>(
+                attribute.dataStart.loadUnaligned(fromByteOffset: offset, as: Float.self),
+                attribute.dataStart.loadUnaligned(fromByteOffset: offset + 4, as: Float.self)
+            )
+            guard value.x.isFinite, value.y.isFinite else { throw USDZImportError.invalidGeometry(mesh.name) }
+            values.append(value)
+        }
+        return values
     }
 
     private static func readVectors(

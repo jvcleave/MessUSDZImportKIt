@@ -60,6 +60,81 @@ public struct USDZMeshPart: Sendable
     /// node transform.
     public let geometry: USDZMesh
     public let skin: USDZMeshSkin?
+    public let regions: [USDZMeshRegion]
+
+    /// Compacts one selection into an independently editable part. Source
+    /// vertex channels and bind weights retain their correspondence.
+    public func selectingTriangles(_ ordinals: [Int], displayName: String) throws -> Self
+    {
+        guard !ordinals.isEmpty, ordinals.count <= geometry.triangleIndices.count / 3
+        else { throw USDZImportError.invalidGeometry(name) }
+        var sourceVertices: [Int] = []
+        var selectedIndices: [UInt32] = []
+        var remap: [UInt32: UInt32] = [:]
+        selectedIndices.reserveCapacity(ordinals.count * 3)
+        for (index, ordinal) in ordinals.enumerated()
+        {
+            if index.isMultiple(of: 1024) { try Task.checkCancellation() }
+            guard (0 ..< geometry.triangleIndices.count / 3).contains(ordinal)
+            else { throw USDZImportError.invalidGeometry(name) }
+            let first = ordinal * 3
+            for sourceIndex in geometry.triangleIndices[first ..< first + 3]
+            {
+                if let index = remap[sourceIndex] { selectedIndices.append(index) }
+                else
+                {
+                    let index = UInt32(sourceVertices.count)
+                    remap[sourceIndex] = index
+                    sourceVertices.append(Int(sourceIndex))
+                    selectedIndices.append(index)
+                }
+            }
+        }
+
+        guard let selectedGeometry = USDZMesh(
+            positions: sourceVertices.map { geometry.positions[$0] },
+            normals: sourceVertices.map { geometry.normals[$0] },
+            triangleIndices: selectedIndices,
+            textureCoordinates: geometry.textureCoordinates.map { values in sourceVertices.map { values[$0] } },
+            colors: geometry.colors.map { values in sourceVertices.map { values[$0] } }
+        )
+        else { throw USDZImportError.invalidGeometry(name) }
+
+        let selectedSkin: USDZMeshSkin?
+        if let skin
+        {
+            let lanes = skin.influencesPerVertex
+            guard skin.positions.count == geometry.vertexCount, skin.normals.count == geometry.vertexCount,
+                  (1 ... 32).contains(lanes), skin.influences.count == geometry.vertexCount * lanes
+            else { throw USDZImportError.invalidGeometry(name) }
+            var influences: [USDZMeshSkin.Influence] = []
+            influences.reserveCapacity(sourceVertices.count * lanes)
+            for (ordinal, index) in sourceVertices.enumerated()
+            {
+                if ordinal.isMultiple(of: 1024) { try Task.checkCancellation() }
+                let start = index * lanes
+                influences.append(contentsOf: skin.influences[start ..< start + lanes])
+            }
+            selectedSkin = USDZMeshSkin(
+                skeletonPath: skin.skeletonPath,
+                positions: sourceVertices.map { skin.positions[$0] },
+                normals: sourceVertices.map { skin.normals[$0] },
+                influencesPerVertex: lanes,
+                influences: influences
+            )
+        }
+        else { selectedSkin = nil }
+        try Task.checkCancellation()
+        return Self(
+            name: name,
+            displayName: displayName,
+            materialPath: materialPath,
+            isDoubleSided: isDoubleSided,
+            geometry: selectedGeometry,
+            skin: selectedSkin,
+            regions: []
+        )
+    }
 }
 
 public struct USDZNode: Identifiable, Sendable
@@ -137,6 +212,7 @@ public struct USDZImportResult: Sendable
     public let materials: [USDZMaterial]
     public let unresolvedMaterials: [USDZUnresolvedMaterial]
     public let issues: [USDZImportIssue]
+    public let regionIssues: [USDZRegionIssue]
     public var completeness: USDZImportCompleteness { issues.isEmpty ? .complete : .partial }
     public let images: [String: USDZImage]
     public let bounds: USDZBounds
@@ -212,6 +288,7 @@ struct USDNativeMeshPart: Sendable
     let materialName: String?
     let geometry: USDZMesh
     let skin: USDZMeshSkin?
+    let frozenRegionMatches: Bool
 }
 
 struct USDNativeNode: Sendable

@@ -12,6 +12,7 @@ struct USDSkeletalGeometryReader
     let start: TimeInterval
     let includeAnimation: Bool
     let jointMaps: [String: USDZSkeleton.JointMap]
+    let mocapVisibility: [String: USDZRigVisibility]
     private struct PreparedRig
     {
         let skeleton: USDZSkeleton?
@@ -32,6 +33,8 @@ struct USDSkeletalGeometryReader
     }
 
     private var preparedRigs: [String: PreparedRig] = [:]
+    private var rejectedMaps = Set<String>()
+    private(set) var issues: [USDZImportIssue] = []
     var rigs: [String: USDZSkeletalRig] { preparedRigs.compactMapValues(\.animation) }
     var skeletons: [String: USDZSkeleton] { preparedRigs.compactMapValues(\.skeleton) }
 
@@ -39,7 +42,7 @@ struct USDSkeletalGeometryReader
     static let maximumInfluences = 32
     static let maximumSamples = 16384
 
-    init(asset: MDLAsset, basis: simd_float4x4, unitScale: Float, start: TimeInterval, includeAnimation: Bool, jointMaps: [String: USDZSkeleton.JointMap])
+    init(asset: MDLAsset, basis: simd_float4x4, unitScale: Float, start: TimeInterval, includeAnimation: Bool, jointMaps: [String: USDZSkeleton.JointMap], mocapVisibility: [String: USDZRigVisibility])
     {
         self.asset = asset
         self.basis = basis
@@ -47,6 +50,7 @@ struct USDSkeletalGeometryReader
         self.start = start
         self.includeAnimation = includeAnimation
         self.jointMaps = jointMaps
+        self.mocapVisibility = mocapVisibility
     }
 
     mutating func readReferencePose(_ mesh: MDLMesh, positions: [SIMD3<Float>], normals: [SIMD3<Float>], remainingBytes: Int) throws -> ReferencePose?
@@ -56,7 +60,20 @@ struct USDSkeletalGeometryReader
         else { return nil }
         let skeletonPath = skeleton.path
         let duration = asset.endTime - start
-        let map = jointMaps[skeletonPath]
+        var map = jointMaps[skeletonPath]
+        if let source = map, source.sourceIndices.count != skeleton.jointPaths.count
+        {
+            if rejectedMaps.insert(skeletonPath).inserted
+            {
+                issues.append(USDZImportIssue(
+                    stage: .geometry,
+                    sourcePath: skeletonPath,
+                    disposition: .sceneContentSkipped,
+                    reason: .unsupportedContent("Skeleton joint map count does not match its joints")
+                ))
+            }
+            map = nil
+        }
         let skeletonBinding = skeleton.components.first(where: { $0 is MDLAnimationBindComponent }) as? MDLAnimationBindComponent
         let packed = (binding.jointAnimation ?? skeletonBinding?.jointAnimation) as? MDLPackedJointAnimation
         var animation: MDLPackedJointAnimation?
@@ -179,8 +196,6 @@ struct USDSkeletalGeometryReader
         remainingBytes: Int
     ) throws -> PreparedRig
     {
-        if let map, map.sourceIndices.count != jointIndices.count
-        { throw USDZImportError.unsupportedContent("Skeleton joint map count does not match its joints") }
         let rest = skeleton.jointRestTransforms.float4x4Array
         let bind = skeleton.jointBindTransforms.float4x4Array
         guard rest.count == jointIndices.count, bind.count == jointIndices.count
@@ -235,7 +250,8 @@ struct USDSkeletalGeometryReader
                 jointIndices: jointIndices,
                 worldTransform: worldTransform,
                 duration: duration,
-                remainingBytes: remainingBytes - (reference?.byteCount ?? 0)
+                remainingBytes: remainingBytes - (reference?.byteCount ?? 0),
+                visibility: skeleton.path.lastIndex(of: "/").flatMap { mocapVisibility[String(skeleton.path[..<$0])] }
             )
         }
         var palette: [simd_float4x4] = []
@@ -268,7 +284,8 @@ struct USDSkeletalGeometryReader
         jointIndices: [String: Int],
         worldTransform: simd_float4x4,
         duration: TimeInterval,
-        remainingBytes: Int
+        remainingBytes: Int,
+        visibility: USDZRigVisibility?
     ) throws -> USDZSkeletalRig
     {
         let trackCount = animation.jointPaths.count
@@ -281,7 +298,7 @@ struct USDSkeletalGeometryReader
         else { throw USDZImportError.invalidGeometry(animation.name) }
         let sampleCounts = [animation.translations.timeSampleCount, animation.rotations.timeSampleCount, animation.scales.timeSampleCount]
         guard sampleCounts.allSatisfy({ (1 ... Self.maximumSamples).contains($0) }),
-              joints.count * 160 + sampleCounts.reduce(0, +) * (8 + trackCount * 16) <= remainingBytes
+              joints.count * 160 + sampleCounts.reduce(0, +) * (8 + trackCount * 16) + (visibility?.byteCount ?? 0) <= remainingBytes
         else { throw USDZImportError.capacityExceeded }
         var tracks = [Int?](repeating: nil, count: joints.count)
         for (path, index) in jointIndices { tracks[index] = trackIndices[path] }
@@ -300,10 +317,13 @@ struct USDSkeletalGeometryReader
                 return value.vector / length
             }
         }
+        let rootTracks = Set(clipJoints.compactMap { $0.parent == nil ? $0.track : nil })
         let scales = try readChannel(animation.scales, trackCount: trackCount)
         { time in
-            try animation.scales.float3Array(atTime: time).map
-            { value in
+            let hidden = visibility?.isVisible(at: time - start) == false
+            return try animation.scales.float3Array(atTime: time).enumerated().map
+            { track, value in
+                if hidden, rootTracks.contains(track), value == .zero { return SIMD4(1, 1, 1, 0) }
                 guard value.x > 0, value.y > 0, value.z > 0 else { throw USDZImportError.unsupportedContent("nonpositive joint scale") }
                 return SIMD4(value, 0)
             }
@@ -316,7 +336,8 @@ struct USDSkeletalGeometryReader
             trackCount: trackCount,
             translations: translations,
             rotations: rotations,
-            scales: scales
+            scales: scales,
+            visibility: visibility
         )
     }
 

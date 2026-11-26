@@ -58,7 +58,10 @@ struct USDStageDescription: Sendable
     let cameraLenses: [String: USDZCameraLens]
     let skinnableMeshPaths: Set<String>
     let jointMaps: [String: USDZSkeleton.JointMap]
+    let mocapVisibility: [String: USDZRigVisibility]
     let meshAttributions: [String: [String]]
+    let meshRegions: [String: USDMeshRegionPlan]
+    let regionIssues: [USDZRegionIssue]
     let issues: [USDZImportIssue]
     let defaultPrimDisplayName: String?
     let title: String?
@@ -277,10 +280,16 @@ actor USDStageReader
         var provenance: [String: Value] = [:]
         var prims: [String: Prim] = [:]
         var jointMaps: [String: USDZSkeleton.JointMap] = [:]
+        var issues: [USDZImportIssue] = []
         var displayNames: [String: String] = [:]
         var defaultPrimPath: String?
+        var isCreatorMocapScene = false
+        var mocapSamples: [String: [USDZRigVisibility.Sample]] = [:]
         var meshAttributions: [String: [String]] = [:]
         var primCount = 0
+        var regionHeaders: [String: [String: Token]] = [:]
+        var regionIDs: [String: String] = [:]
+        var regionIndices: [String: ArraySlice<UInt8>] = [:]
 
         func value(_ token: Token) throws -> Value
         {
@@ -372,14 +381,31 @@ actor USDStageReader
                     var opening = try lexer.next(skipNewlines: true)
                     if case let .group(40, metadata)? = opening
                     {
-                        if childPath == defaultPrimPath || childType == "Mesh" || childType == "Material" || (includeCameras && childType == "Camera"),
+                        if childType == "Xform", childPath == defaultPrimPath, childPath == "/MocapScene"
+                        {
+                            isCreatorMocapScene = try Self.isMocapSceneVersionOne(metadata)
+                        }
+                        if childType == "Mesh", let fields = try? Self.creatorFields(metadata), fields["regionVersion"] != nil
+                        { regionHeaders[childPath] = fields }
+                        if childType == "GeomSubset", regionHeaders[path] != nil,
+                           let fields = try? Self.creatorFields(metadata), case let .text(id)? = fields["regionID"]
+                        { regionIDs[childPath] = id }
+                        if childPath == defaultPrimPath || childType == "Mesh" || childType == "Material" || regionIDs[childPath] != nil || (includeCameras && childType == "Camera"),
                            let fields = try? assignments(metadata),
                            let label = Self.text(fields["displayName"])?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty
                         { displayNames[childPath] = label }
-                        if includeMappedSkeletons, childType == "Mesh"
-                        { meshAttributions[childPath] = try Self.readMeshAttribution(metadata) }
-                        else if includeMappedSkeletons, childType == "Skeleton", let map = try Self.readJointMap(metadata)
-                        { jointMaps[childPath] = map }
+                        if includeMappedSkeletons
+                        {
+                            do
+                            {
+                                if childType == "Mesh" { meshAttributions[childPath] = try Self.readMeshAttribution(metadata) }
+                                else if childType == "Skeleton" { jointMaps[childPath] = try Self.readJointMap(metadata) }
+                            }
+                            catch let reason as USDZImportError
+                            {
+                                issues.append(USDZImportIssue(stage: .stage, sourcePath: childPath, disposition: .sceneContentSkipped, reason: reason))
+                            }
+                        }
                         opening = try lexer.next(skipNewlines: true)
                     }
                     guard case .symbol(123)? = opening
@@ -400,15 +426,29 @@ actor USDStageReader
                         else { throw USDZImportError.unsupportedContent(path) }
                         if case .symbol(123) = next
                         {
-                            var nested = 1
-                            while let entry = try lexer.next()
+                            if isCreatorMocapScene, type == "SkelRoot", name == "visibility.timeSamples",
+                               let separator = path.lastIndex(of: "/"), path[..<separator] == "/MocapScene",
+                               path[path.index(after: separator)...].hasPrefix("Mesh_")
                             {
-                                if case .symbol(123) = entry { nested += 1 }
-                                if case .symbol(125) = entry { nested -= 1; if nested == 0 { break } }
+                                mocapSamples[path] = try Self.readMocapVisibility(&lexer, path: path)
+                            }
+                            else
+                            {
+                                var nested = 1
+                                while let entry = try lexer.next()
+                                {
+                                    if case .symbol(123) = entry { nested += 1 }
+                                    if case .symbol(125) = entry { nested -= 1; if nested == 0 { break } }
+                                }
                             }
                             properties[name] = .ignored
                         }
-                        else { properties[name] = try value(next) }
+                        else
+                        {
+                            properties[name] = try value(next)
+                            if case let .group(91, bytes) = next, regionIDs[path] != nil, name == "indices"
+                            { regionIndices[path] = bytes }
+                        }
                         let following = try lexer.next()
                         if case let .group(40, metadata)? = following
                         {
@@ -459,6 +499,11 @@ actor USDStageReader
         let rate = try Self.number(stage["timeCodesPerSecond"], defaultValue: 24)
         let start = try Self.number(stage["startTimeCode"], defaultValue: 0)
         guard unit > 0, rate > 0 else { throw USDZImportError.invalidSourceMetadata }
+        let mocapVisibility = mocapSamples.mapValues
+        { samples in
+            USDZRigVisibility(samples: samples.map { .init(time: ($0.time - start) / rate, isVisible: $0.isVisible) })
+        }
+        guard mocapVisibility.values.allSatisfy(\.isValid) else { throw USDZImportError.invalidSourceMetadata }
         let axis: USDZSourceUpAxis
         switch Self.text(stage["upAxis"]) ?? "Y"
         {
@@ -541,7 +586,6 @@ actor USDStageReader
 
         var materials: [String: USDZMaterial] = [:]
         var unresolvedMaterials: [String: USDZUnresolvedMaterial] = [:]
-        var issues: [USDZImportIssue] = []
         let orderedPrims = prims.values.sorted { $0.path < $1.path }
         for prim in orderedPrims where prim.type == "Material"
         {
@@ -830,6 +874,58 @@ actor USDStageReader
                 bindingIssue: bindingIssue
             )
         }
+        var meshRegions: [String: USDMeshRegionPlan] = [:]
+        var regionIssues: [USDZRegionIssue] = []
+        for path in regionHeaders.keys.sorted()
+        {
+            try Task.checkCancellation()
+            guard let header = regionHeaders[path], case .word("1")? = header["regionVersion"]
+            else
+            {
+                regionIssues.append(.init(sourcePath: path, reason: .unsupportedVersion))
+                continue
+            }
+            guard let mesh = prims[path], axis == .y, unit == 1,
+                  Self.text(mesh.properties["primvars:st.interpolation"]) == "vertex",
+                  mesh.properties["primvars:st:indices"] == nil,
+                  case let .word(count)? = header["triangleCount"],
+                  let triangleCount = Int(count), (1 ... limits.maximumIndicesPerPart / 3).contains(triangleCount),
+                  case let .text(digest)? = header["triangleSHA256"],
+                  digest.utf8.count == 64, digest.utf8.allSatisfy({ (48 ... 57).contains($0) || (97 ... 102).contains($0) })
+            else
+            {
+                regionIssues.append(.init(sourcePath: path, reason: .unmatchedTopology))
+                continue
+            }
+
+            var regions: [USDZMeshRegion] = []
+            var seenIDs: Set<String> = []
+            for subsetPath in regionIDs.keys.sorted()
+            {
+                guard subsetPath.prefix(upTo: subsetPath.lastIndex(of: "/") ?? subsetPath.startIndex) == path,
+                      let subset = prims[subsetPath],
+                      Self.text(subset.properties["familyName"]) == "creatorRegions"
+                else { continue }
+                guard Self.text(subset.properties["elementType"]) == "face",
+                      subset.properties["material:binding"] == nil, let id = regionIDs[subsetPath],
+                      !id.isEmpty, id.utf8.count <= 128, !seenIDs.contains(id),
+                      let label = displayNames[subsetPath], label.utf8.count <= 128,
+                      let ordinals = try Self.regionOrdinals(regionIndices[subsetPath], maximum: triangleCount),
+                      !ordinals.isEmpty, ordinals.allSatisfy({ (0 ..< triangleCount).contains($0) }),
+                      zip(ordinals, ordinals.dropFirst()).allSatisfy({ $0 < $1 })
+                else
+                {
+                    regionIssues.append(.init(sourcePath: subsetPath, reason: .invalidMembership))
+                    continue
+                }
+                seenIDs.insert(id)
+                regions.append(.init(id: id, displayName: label, triangleOrdinals: ordinals))
+            }
+            if !regions.isEmpty
+            {
+                meshRegions[path] = USDMeshRegionPlan(regions: regions, triangleCount: triangleCount, triangleSHA256: digest)
+            }
+        }
         var exportMetadata: Data?
         if let encoded = Self.text(provenance["messEarthKitExport"])
         {
@@ -845,7 +941,10 @@ actor USDStageReader
             cameraLenses: cameraLenses,
             skinnableMeshPaths: skinnableMeshPaths,
             jointMaps: jointMaps,
+            mocapVisibility: mocapVisibility,
             meshAttributions: meshAttributions,
+            meshRegions: meshRegions,
+            regionIssues: regionIssues,
             issues: issues,
             defaultPrimDisplayName: defaultPrimPath.flatMap { displayNames[$0] },
             title: Self.text(provenance["title"]),
@@ -853,6 +952,51 @@ actor USDStageReader
             license: Self.text(provenance["copyright"]),
             exportMetadataJSON: exportMetadata
         )
+    }
+
+    private static func isMocapSceneVersionOne(_ metadata: ArraySlice<UInt8>) throws -> Bool
+    {
+        var parser = Lexer(bytes: Array(metadata.dropFirst().dropLast()))
+        guard var custom = try readDictionary("customData", lexer: &parser) else { return false }
+        while let token = try custom.next(skipNewlines: true)
+        {
+            if case .symbol(123) = token { try skipDictionary(&custom) }
+            guard case .word("mocapSceneVersion") = token else { continue }
+            guard case .symbol(61)? = try custom.next(skipNewlines: true),
+                  case .word("1")? = try custom.next(skipNewlines: true)
+            else { return false }
+            return true
+        }
+        return false
+    }
+
+    private static func readMocapVisibility(_ lexer: inout Lexer, path: String) throws -> [USDZRigVisibility.Sample]
+    {
+        var samples: [USDZRigVisibility.Sample] = []
+        var previousTime: Double?
+        while let entry = try lexer.next(skipNewlines: true)
+        {
+            try Task.checkCancellation()
+            if case .symbol(125) = entry
+            {
+                guard !samples.isEmpty else { throw USDZImportError.unsupportedContent("empty mocap visibility at " + path) }
+                return samples
+            }
+            if case .symbol(44) = entry { continue }
+            guard case let .word(key) = entry, key.last == ":", let time = Double(key.dropLast()),
+                  time.isFinite, previousTime.map({ $0 < time }) ?? true,
+                  case let .text(token)? = try lexer.next(skipNewlines: true),
+                  token == "inherited" || token == "invisible"
+            else { throw USDZImportError.unsupportedContent("invalid mocap visibility at " + path) }
+            previousTime = time
+            let visible = token == "inherited"
+            if samples.last?.isVisible != visible
+            {
+                guard samples.count < USDSkeletalGeometryReader.maximumSamples else { throw USDZImportError.capacityExceeded }
+                samples.append(.init(time: time, isVisible: visible))
+            }
+        }
+        throw USDZImportError.unsupportedContent("incomplete mocap visibility at " + path)
     }
 
     private static func readCameraLens(_ prim: Prim, name: String, metersPerUnit: Double) throws -> USDZCameraLens
@@ -900,6 +1044,39 @@ actor USDStageReader
                 throw USDZImportError.unsupportedContent("unknown camera projection")
         }
         return USDZCameraLens(name: name, projection: projection, aspectRatio: aspect, nearClipMeters: near, farClipMeters: far)
+    }
+
+    private static func creatorFields(_ metadata: ArraySlice<UInt8>) throws -> [String: Token]
+    {
+        var lexer = Lexer(bytes: Array(metadata.dropFirst().dropLast()))
+        guard var custom = try readDictionary("customData", lexer: &lexer),
+              var creator = try readDictionary("creator", lexer: &custom)
+        else { return [:] }
+        var fields: [String: Token] = [:]
+        var key: String?
+        while let token = try creator.next(skipNewlines: true)
+        {
+            if case let .word(name) = token { key = name }
+            else if case .symbol(123) = token { try skipDictionary(&creator) }
+            else if case .symbol(61) = token, let key, let value = try creator.next(skipNewlines: true)
+            { fields[key] = value }
+        }
+        return fields
+    }
+
+    private static func regionOrdinals(_ array: ArraySlice<UInt8>?, maximum: Int) throws -> [Int]?
+    {
+        guard let array else { return nil }
+        var lexer = Lexer(bytes: Array(array.dropFirst().dropLast()))
+        var ordinals: [Int] = []
+        while let token = try lexer.next(skipNewlines: true)
+        {
+            if case .symbol(44) = token { continue }
+            if ordinals.count.isMultiple(of: 4096) { try Task.checkCancellation() }
+            guard case let .word(word) = token, let ordinal = Int(word), ordinals.count < maximum else { return nil }
+            ordinals.append(ordinal)
+        }
+        return ordinals
     }
 
     private static func readJointMap(_ metadata: ArraySlice<UInt8>) throws -> USDZSkeleton.JointMap?

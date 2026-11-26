@@ -9,7 +9,9 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/relationship.h>
+#include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdSkel/animation.h>
 #include <pxr/usd/usdSkel/bakeSkinning.h>
 #include <pxr/usd/usdSkel/cache.h>
 #include <pxr/usd/usdSkel/root.h>
@@ -40,6 +42,37 @@ static bool hasBakedValue(const SdfLayerHandle &layer, const SdfPath &path, doub
     return samples.empty() ? attribute->HasDefaultValue() : samples.count(time) != 0;
 }
 
+static bool isPoseAttribute(const UsdAttribute &attribute) {
+    const auto &name = attribute.GetName().GetString();
+    if (name == "visibility" || name == "xformOpOrder" ||
+        name.compare(0, 8, "xformOp:") == 0 ||
+        name.compare(0, 14, "primvars:skel:") == 0) return true;
+    const auto prim = attribute.GetPrim();
+    if (prim.IsA<UsdGeomMesh>()) return name == "points" || name == "normals";
+    if (prim.IsA<UsdSkelAnimation>())
+        return name == "joints" || name == "translations" || name == "rotations" || name == "scales";
+    return false;
+}
+
+static bool isMocapSlot(const UsdPrim &prim, const UsdPrim &root) {
+    return root && prim.IsA<UsdSkelRoot>() && prim.GetParent() == root &&
+        prim.GetName().GetString().compare(0, 5, "Mesh_") == 0;
+}
+
+// Creator encodes a zero root scale in invisible slots for renderers that do
+// not consume visibility. The extraction pose must have invertible skinning.
+static void normalizeHiddenSlotScale(const UsdSkelAnimation &animation, double time, VtValue &value) {
+    VtTokenArray joints;
+    if (!animation.GetJointsAttr().Get(&joints, UsdTimeCode(time)) || !value.IsHolding<VtVec3hArray>()) return;
+    auto scales = value.UncheckedGet<VtVec3hArray>();
+    if (scales.size() != joints.size()) return;
+    for (size_t i = 0; i < joints.size(); ++i) {
+        if (joints[i].GetString().find('/') == std::string::npos && scales[i] == GfVec3h(0))
+            scales[i] = GfVec3h(1);
+    }
+    value = VtValue(scales);
+}
+
 static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPath,
                             size_t maximumGeometryBytes) {
     bool hasRig = false;
@@ -56,16 +89,42 @@ static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPa
     if (!stage) throw std::runtime_error("OpenUSD could not prepare the pose stage.");
     const double time = stage->GetStartTimeCode();
     if (!std::isfinite(time)) throw std::runtime_error("The source pose time is invalid.");
-    // Evaluate animated attributes first, including single-sample animation.
-    // The reference baker also evaluates default time, and may otherwise leave
-    // only a default/rest pose when evaluation at the requested time fails.
+    const auto defaultPrim = stage->GetDefaultPrim();
+    UsdPrim mocapRoot;
+    if (defaultPrim && defaultPrim.GetPath() == SdfPath("/MocapScene")) {
+        const auto version = defaultPrim.GetCustomDataByKey(TfToken("mocapSceneVersion"));
+        if (version.IsHolding<int>() && version.UncheckedGet<int>() == 1) mocapRoot = defaultPrim;
+    }
+    // Capture the hidden slots before changing visibility in the scratch layer.
+    std::vector<SdfPath> hiddenSlots;
+    for (const auto &prim : stage->Traverse()) {
+        if (!isMocapSlot(prim, mocapRoot)) continue;
+        TfToken visibility;
+        if (UsdGeomImageable(prim).GetVisibilityAttr().Get(&visibility, UsdTimeCode(time)) &&
+            visibility == UsdGeomTokens->invisible) hiddenSlots.push_back(prim.GetPath());
+    }
+
+    // Freeze only transform and skinning inputs. Custom sampled metadata can
+    // legally contain value blocks where a detection is absent.
     stage->SetEditTarget(poseSource);
     for (const auto &prim : stage->Traverse()) {
         for (const auto &attribute : prim.GetAttributes()) {
-            if (attribute.GetNumTimeSamples() == 0) continue;
+            if (!isPoseAttribute(attribute) || attribute.GetNumTimeSamples() == 0) continue;
             VtValue value;
-            if (!attribute.Get(&value, UsdTimeCode(time))) throw std::runtime_error("A source pose value could not be evaluated.");
-            if (!attribute.Clear() || !attribute.Set(value)) throw std::runtime_error("A source pose value could not be frozen.");
+            if (!attribute.Get(&value, UsdTimeCode(time)))
+                throw std::runtime_error("A source pose value could not be evaluated: " + attribute.GetPath().GetString());
+            if (attribute.GetName() == TfToken("scales") && prim.IsA<UsdSkelAnimation>()) {
+                for (const auto &slot : hiddenSlots) {
+                    if (prim.GetPath().HasPrefix(slot)) {
+                        normalizeHiddenSlotScale(UsdSkelAnimation(prim), time, value);
+                        break;
+                    }
+                }
+            }
+            if (attribute.GetName() == UsdGeomTokens->visibility && isMocapSlot(prim, mocapRoot))
+                value = VtValue(UsdGeomTokens->inherited);
+            if (!attribute.Clear() || !attribute.Set(value))
+                throw std::runtime_error("A source pose value could not be frozen: " + attribute.GetPath().GetString());
         }
     }
     stage->SetEditTarget(bakedValues);
