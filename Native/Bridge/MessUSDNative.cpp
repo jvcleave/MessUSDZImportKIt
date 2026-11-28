@@ -93,7 +93,10 @@ static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPa
     UsdPrim mocapRoot;
     if (defaultPrim && defaultPrim.GetPath() == SdfPath("/MocapScene")) {
         const auto version = defaultPrim.GetCustomDataByKey(TfToken("mocapSceneVersion"));
-        if (version.IsHolding<int>() && version.UncheckedGet<int>() == 1) mocapRoot = defaultPrim;
+        if (version.IsHolding<int>()) {
+            const int sceneVersion = version.UncheckedGet<int>();
+            if (sceneVersion == 1 || sceneVersion == 2) mocapRoot = defaultPrim;
+        }
     }
     // Capture the hidden slots before changing visibility in the scratch layer.
     std::vector<SdfPath> hiddenSlots;

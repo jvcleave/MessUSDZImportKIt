@@ -59,8 +59,9 @@ struct USDZImporterTests
         _ = try await reader.read(sourceURL: source, geometryURL: geometry, limits: USDZImportLimits(maximumStagePrims: 2))
     }
 
-    @Test func importsInitiallyAbsentMocapSlotWithBlockedConfidence() async throws
+    @Test(arguments: [1, 2]) func importsInitiallyAbsentMocapSlotWithBlockedConfidence(version: Int) async throws
     {
+        let namespace = version == 1 ? "comotion" : "mocap"
         let layer = """
         #usda 1.0
         (
@@ -68,18 +69,19 @@ struct USDZImporterTests
             metersPerUnit = 1
             upAxis = "Y"
             startTimeCode = 0
-            endTimeCode = 4
-            timeCodesPerSecond = 24
+            endTimeCode = 24
+            timeCodesPerSecond = 30
         )
         def Xform "MocapScene" (
-            customData = { int mocapSceneVersion = 1 }
+            customData = { int mocapSceneVersion = \(version) }
         )
         {
             def SkelRoot "Mesh_01"
             {
-                custom bool comotion:hasDetection.timeSamples = { 0: false, 2: true, 3: false }
-                custom float comotion:confidence.timeSamples = { 0: None, 2: 0.9, 3: None }
-                token visibility.timeSamples = { 0: "invisible", 2: "inherited", 3: "invisible" }
+                custom int \(namespace):bodySlot = 1
+                custom bool \(namespace):hasDetection.timeSamples = { 0: false, 2: true, 23: false }
+                custom float \(namespace):confidence.timeSamples = { 0: None, 2: 0.9, 23: None }
+                token visibility.timeSamples = { 0: "invisible", 2: "inherited", 23: "invisible" }
                 def Skeleton "Rig" (prepend apiSchemas = ["SkelBindingAPI"])
                 {
                     uniform token[] joints = ["root"]
@@ -89,9 +91,9 @@ struct USDZImporterTests
                     def SkelAnimation "Motion"
                     {
                         uniform token[] joints = ["root"]
-                        float3[] translations.timeSamples = { 0: [(0,0,0)], 2: [(1,0,0)], 4: [(2,0,0)] }
+                        float3[] translations.timeSamples = { 0: [(0,0,0)], 2: [(1,0,0)], 24: [(2,0,0)] }
                         quatf[] rotations = [(1,0,0,0)]
-                        half3[] scales.timeSamples = { 0: [(0,0,0)], 1: [(0,0,0)], 2: [(1,1,1)], 3: [(0,0,0)], 4: [(0,0,0)] }
+                        half3[] scales.timeSamples = { 0: [(0,0,0)], 1: [(0,0,0)], 2: [(1,1,1)], 22: [(1,1,1)], 23: [(0,0,0)], 24: [(0,0,0)] }
                     }
                 }
                 def Mesh "Body" (prepend apiSchemas = ["SkelBindingAPI"])
@@ -120,9 +122,10 @@ struct USDZImporterTests
             let rig = try #require(result.skeletalRigs["/MocapScene/Mesh_01/Rig"])
             let visibility = try #require(rig.visibility)
             #expect(!visibility.isVisible(at: 0))
-            #expect(!visibility.isVisible(at: 2 / 24 - 0.0001))
-            #expect(visibility.isVisible(at: 2 / 24))
-            #expect(!visibility.isVisible(at: 3 / 24))
+            #expect(!visibility.isVisible(at: (2.0 / 30).nextDown))
+            #expect(visibility.isVisible(at: 2 / 30))
+            #expect(visibility.isVisible(at: (23.0 / 30).nextDown))
+            #expect(!visibility.isVisible(at: 23 / 30))
             #expect(try abs(simd_determinant(rig.jointMatrices(at: 0)[0]) - 1) < 0.0001)
             #expect(result.nodes.first { $0.sourcePath == "/MocapScene/Mesh_01" }?.isEnabled == true)
             let staticResult = try await importer.importFile(url)

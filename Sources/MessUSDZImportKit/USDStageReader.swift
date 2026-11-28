@@ -383,7 +383,7 @@ actor USDStageReader
                     {
                         if childType == "Xform", childPath == defaultPrimPath, childPath == "/MocapScene"
                         {
-                            isCreatorMocapScene = try Self.isMocapSceneVersionOne(metadata)
+                            isCreatorMocapScene = try Self.hasSupportedMocapSceneVersion(metadata)
                         }
                         if childType == "Mesh", let fields = try? Self.creatorFields(metadata), fields["regionVersion"] != nil
                         { regionHeaders[childPath] = fields }
@@ -954,7 +954,7 @@ actor USDStageReader
         )
     }
 
-    private static func isMocapSceneVersionOne(_ metadata: ArraySlice<UInt8>) throws -> Bool
+    private static func hasSupportedMocapSceneVersion(_ metadata: ArraySlice<UInt8>) throws -> Bool
     {
         var parser = Lexer(bytes: Array(metadata.dropFirst().dropLast()))
         guard var custom = try readDictionary("customData", lexer: &parser) else { return false }
@@ -963,9 +963,9 @@ actor USDStageReader
             if case .symbol(123) = token { try skipDictionary(&custom) }
             guard case .word("mocapSceneVersion") = token else { continue }
             guard case .symbol(61)? = try custom.next(skipNewlines: true),
-                  case .word("1")? = try custom.next(skipNewlines: true)
+                  case let .word(version)? = try custom.next(skipNewlines: true)
             else { return false }
-            return true
+            return version == "1" || version == "2"
         }
         return false
     }

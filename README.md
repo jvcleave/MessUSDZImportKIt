@@ -240,7 +240,7 @@ skeleton space. Use the corresponding rig's `worldTransform` for those parts and
 sample `jointMatrices(at:)` in seconds relative to the authored stage start.
 Rigid bindings, other skinning methods and unsupported vertex layouts retain the
 static extraction policy and are reported through the issue ledger.
-For Creator MOCAP SCENE v1, each retained rig can carry held
+For Creator MOCAP SCENE versions 1 and 2, each retained rig can carry held
 `visibility` samples on the same clock as its joint matrices. Sample these
 before drawing linked mesh parts. A zero root scale on a hidden slot is
 represented by visibility while the returned joint matrices stay invertible.

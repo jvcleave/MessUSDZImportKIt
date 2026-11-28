@@ -320,7 +320,11 @@ struct USDSkeletalGeometryReader
         let rootTracks = Set(clipJoints.compactMap { $0.parent == nil ? $0.track : nil })
         let scales = try readChannel(animation.scales, trackCount: trackCount)
         { time in
-            let hidden = visibility?.isVisible(at: time - start) == false
+            let sampleTime = time - start
+            let upperSampleTime = time.nextUp - start
+            // Model I/O can round the scale key one representable step before its USD visibility key.
+            let hidden = visibility?.isVisible(at: sampleTime) == false
+                || (upperSampleTime.isFinite && visibility?.isVisible(at: upperSampleTime) == false)
             return try animation.scales.float3Array(atTime: time).enumerated().map
             { track, value in
                 if hidden, rootTracks.contains(track), value == .zero { return SIMD4(1, 1, 1, 0) }
