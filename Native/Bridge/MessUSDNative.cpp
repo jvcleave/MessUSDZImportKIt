@@ -16,6 +16,7 @@
 #include <pxr/usd/usdSkel/cache.h>
 #include <pxr/usd/usdSkel/root.h>
 #include <pxr/usd/usdSkel/skeletonQuery.h>
+#include <tbb/task_arena.h>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -228,7 +229,11 @@ static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPa
         }
         if (prim.IsA<UsdSkelRoot>()) prim.SetTypeName(TfToken("Xform"));
     }
-    if (!frozen->GetRootLayer()->Export(geometryPath)) throw std::runtime_error("OpenUSD could not write the prepared geometry.");
+    // The crate writer waits for pending writes when its buffers fill. Keep
+    // those writes on the caller to avoid a wait on a lower-QoS worker.
+    tbb::task_arena writeArena(1, 1);
+    const bool exported = writeArena.execute([&] { return frozen->GetRootLayer()->Export(geometryPath); });
+    if (!exported) throw std::runtime_error("OpenUSD could not write the prepared geometry.");
     struct stat info = {};
     if (stat(geometryPath, &info) != 0 || info.st_size < 0 || static_cast<size_t>(info.st_size) > maximumGeometryBytes)
         throw std::runtime_error("The prepared geometry exceeds the import capacity.");
