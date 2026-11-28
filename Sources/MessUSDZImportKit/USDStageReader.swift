@@ -1,6 +1,4 @@
 import Foundation
-import MessUSDNative
-import MessUSDTBB
 import simd
 
 public struct USDZTextureBinding: Sendable
@@ -265,16 +263,7 @@ actor USDStageReader
         includeCameras: Bool = false
     ) async throws -> USDStageDescription
     {
-        try Task.checkCancellation()
-        guard let resourceURL = Bundle.module.url(forResource: "USDResources", withExtension: nil)
-        else { throw USDZImportError.nativeReaderFailure("Bundled USD schema resources are missing.") }
-        let result = MUSDPrepare(sourceURL.path, resourceURL.path, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes)
-        defer { MUSDRelease(result) }
-        if let error = result.error { throw USDZImportError.nativeReaderFailure(String(cString: error)) }
-        guard let bytes = result.data else { throw USDZImportError.nativeReaderFailure("The native reader returned no data.") }
-        let data = Data(bytes: bytes, count: result.size)
-        let bakedPaths = Set(result.bakedMeshPaths.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [])
-        try Task.checkCancellation()
+        let (data, bakedPaths) = try await USDLayerReader.prepare(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits)
         var lexer = Lexer(bytes: Array(data))
         var stage: [String: Value] = [:]
         var provenance: [String: Value] = [:]
