@@ -222,7 +222,7 @@ struct USDSkeletalGeometryReader
             inverseBind.columns.2.w = 0
             inverseBind.columns.3.w = 1
             guard Self.isInvertible(inverseBind) else { throw USDZImportError.invalidTransform(skeleton.name) }
-            joints.append(.init(parent: parent, localReferenceTransform: restTransform, inverseBindTransform: inverseBind))
+            joints.append(.init(path: path, parent: parent, localReferenceTransform: restTransform, inverseBindTransform: inverseBind))
         }
         var worldTransform = matrix_identity_float4x4
         var current: MDLObject? = skeleton
@@ -242,6 +242,7 @@ struct USDSkeletalGeometryReader
         worldTransform = basis * normalizedTransform(worldTransform)
         guard Self.isInvertible(worldTransform) else { throw USDZImportError.invalidTransform(skeleton.name) }
         let reference = map.map { USDZSkeleton(animationPath: animationPath, worldTransform: worldTransform, joints: joints, coMotionJointMap: $0) }
+        if let reference, reference.byteCount > remainingBytes { throw USDZImportError.capacityExceeded }
         let clip = try animation.map
         {
             try makeClip(

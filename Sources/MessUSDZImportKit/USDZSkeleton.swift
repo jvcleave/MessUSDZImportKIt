@@ -6,6 +6,7 @@ public struct USDZSkeleton: Sendable
 {
     public struct Joint: Sendable
     {
+        public let path: String
         public let parent: Int?
         public let localReferenceTransform: simd_float4x4
         public let inverseBindTransform: simd_float4x4
@@ -25,5 +26,5 @@ public struct USDZSkeleton: Sendable
     public let joints: [Joint]
     public let coMotionJointMap: JointMap
 
-    var byteCount: Int { joints.count * 160 }
+    var byteCount: Int { joints.reduce(joints.count * 160) { $0 + $1.path.utf8.count } }
 }
