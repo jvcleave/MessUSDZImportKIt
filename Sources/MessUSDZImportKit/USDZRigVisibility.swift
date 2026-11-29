@@ -59,6 +59,8 @@ public struct USDZRigVisibility: Codable, Sendable
         let isVisible: Bool
     }
 
+    /// Stable capture identity authored on a tracked slot. Detector-only slots omit it.
+    public let trackID: UInt64?
     let samples: [Sample]
 
     var isValid: Bool

@@ -20,6 +20,14 @@ __attribute__((visibility("default"))) MUSDResult MUSDFlatten(const char *filePa
 /// Optionally writes a frozen, skinned geometry stage to a host-owned .usdc path.
 /// bakedMeshPaths lists only meshes whose deformation was verified, one per line.
 __attribute__((visibility("default"))) MUSDResult MUSDPrepare(const char *filePath, const char *resourcePath, const char *geometryPath, size_t maximumBytes, size_t maximumGeometryBytes);
+/// Wire values shared by the native admission check and Swift scene authors/readers.
+#define MUSD_MOCAP_ROOT_NAME "MocapScene"
+#define MUSD_MOCAP_SLOT_PREFIX "Mesh_"
+#define MUSD_MOCAP_VERSION_KEY "mocapSceneVersion"
+#define MUSD_MOCAP_VERSION 2
+#define MUSD_MOCAP_SAMPLING_KEY "mocapPoseSamplingVersion"
+#define MUSD_MOCAP_SAMPLING_VERSION 1
+
 typedef enum {
     MUSDMocapAccepted,
     MUSDMocapRequiresReexport,

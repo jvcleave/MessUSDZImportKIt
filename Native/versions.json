@@ -12,8 +12,8 @@
   ],
   "minimumMacOS": "15.6",
   "sourceSHA256": {
-    "Native/Bridge/MessUSDNative.cpp": "1d1c4208cf99a7e1b0d8d52dbd301b659f2693ee3c53a08175f77e20caadcc0a",
-    "Native/include/MessUSDNative.h": "dbe38e1eec969b4f4a2ffde3143f1713920242ba17309978890ef4e70c672acd"
+    "Native/Bridge/MessUSDNative.cpp": "9ab2338b5f91f9f52dfdb98f8e803b677117fcd7a8d5e8efe698a53a3aea6257",
+    "Native/include/MessUSDNative.h": "faeead8999aa53467bb8aec54990de018093602bfd2884c4f96f13b65992a3f3"
   },
   "artifacts": {
     "Native/Artifacts/MessUSDNative.xcframework/Info.plist": {
@@ -32,10 +32,10 @@
       "symlink": "Versions/Current/Resources"
     },
     "Native/Artifacts/MessUSDNative.xcframework/macos-arm64/MessUSDNative.framework/Versions/A/Headers/MessUSDNative.h": {
-      "sha256": "dbe38e1eec969b4f4a2ffde3143f1713920242ba17309978890ef4e70c672acd"
+      "sha256": "faeead8999aa53467bb8aec54990de018093602bfd2884c4f96f13b65992a3f3"
     },
     "Native/Artifacts/MessUSDNative.xcframework/macos-arm64/MessUSDNative.framework/Versions/A/MessUSDNative": {
-      "sha256": "10f27aab1ecc50f679e2031d4bb7258393fb85d5dea9a3310fe73740597c0eb0"
+      "sha256": "d79f36f96469065ad14a5252795f14f36c8af8127a593f2b8ef7a96c7881e30b"
     },
     "Native/Artifacts/MessUSDNative.xcframework/macos-arm64/MessUSDNative.framework/Versions/A/Modules/module.modulemap": {
       "sha256": "dd0b0ecf91fac85c00da290a235766c1ec4f6c081cc6df04727d20952a9713d6"

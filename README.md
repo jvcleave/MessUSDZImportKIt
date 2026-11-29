@@ -246,6 +246,14 @@ before drawing linked mesh parts. A zero root scale on a hidden slot is
 represented by visibility while the returned joint matrices stay invertible.
 For capture-frame playback, build one `USDZMocapFrameClock` from the scene's rigs
 and pass its selected time to pose, root-motion and visibility sampling for each slot.
+
+`USDZMocapSceneFormat` defines the root, slot names, version markers and track
+attributes for Creator exports. A tracked slot keeps the same `visibility.trackID`
+for the entire recording. During a gap the performer is hidden and holds its
+last pose until it returns. Detector-only slots follow detection rank and omit the ID.
+Exporter tests can link the `MessUSDZMocapTestSupport` product to compare a
+packaged export against the independent five-frame `TwoDancerFixture`.
+
 Pass `includeMappedSkeletons: true` to retain the bind mesh, reference rig and
 authored Skeleton `customData.coMotionJointMap` independently of a baked clip.
 `skeletons` is keyed by the same source path as each mesh skin. A mapped part's

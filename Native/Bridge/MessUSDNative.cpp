@@ -57,7 +57,7 @@ static bool isPoseAttribute(const UsdAttribute &attribute) {
 
 static bool isMocapSlot(const UsdPrim &prim, const UsdPrim &root) {
     return root && prim.IsA<UsdSkelRoot>() && prim.GetParent() == root &&
-        prim.GetName().GetString().compare(0, 5, "Mesh_") == 0;
+        prim.GetName().GetString().rfind(MUSD_MOCAP_SLOT_PREFIX, 0) == 0;
 }
 
 // Creator encodes a zero root scale in invisible slots for renderers that do
@@ -92,11 +92,11 @@ static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPa
     if (!std::isfinite(time)) throw std::runtime_error("The source pose time is invalid.");
     const auto defaultPrim = stage->GetDefaultPrim();
     UsdPrim mocapRoot;
-    if (defaultPrim && defaultPrim.GetPath() == SdfPath("/MocapScene")) {
-        const auto version = defaultPrim.GetCustomDataByKey(TfToken("mocapSceneVersion"));
+    if (defaultPrim && defaultPrim.GetPath() == SdfPath("/" MUSD_MOCAP_ROOT_NAME)) {
+        const auto version = defaultPrim.GetCustomDataByKey(TfToken(MUSD_MOCAP_VERSION_KEY));
         if (version.IsHolding<int>()) {
             const int sceneVersion = version.UncheckedGet<int>();
-            if (sceneVersion == 1 || sceneVersion == 2) mocapRoot = defaultPrim;
+            if (sceneVersion == 1 || sceneVersion == MUSD_MOCAP_VERSION) mocapRoot = defaultPrim;
         }
     }
     // Capture the hidden slots before changing visibility in the scratch layer.
@@ -301,17 +301,17 @@ MUSDResult MUSDPackLayer(const char *text, const char *resourcePath, const char 
 }
 
 static MUSDMocapStatus checkMocapSampling(const UsdPrim &root) {
-    if (!root || root.GetPath() != SdfPath("/MocapScene") || root.GetTypeName() != TfToken("Xform"))
+    if (!root || root.GetPath() != SdfPath("/" MUSD_MOCAP_ROOT_NAME) || root.GetTypeName() != TfToken("Xform"))
         return MUSDMocapAccepted;
-    const auto schema = root.GetCustomDataByKey(TfToken("mocapSceneVersion"));
+    const auto schema = root.GetCustomDataByKey(TfToken(MUSD_MOCAP_VERSION_KEY));
     if (schema.IsEmpty()) return MUSDMocapAccepted;
     if (!schema.IsHolding<int>()) return MUSDMocapUnsupportedVersion;
     const int version = schema.UncheckedGet<int>();
     if (version == 1) return MUSDMocapRequiresReexport;
-    if (version != 2) return MUSDMocapUnsupportedVersion;
-    const auto sampling = root.GetCustomDataByKey(TfToken("mocapPoseSamplingVersion"));
+    if (version != MUSD_MOCAP_VERSION) return MUSDMocapUnsupportedVersion;
+    const auto sampling = root.GetCustomDataByKey(TfToken(MUSD_MOCAP_SAMPLING_KEY));
     if (sampling.IsEmpty()) return MUSDMocapRequiresReexport;
-    return sampling.IsHolding<int>() && sampling.UncheckedGet<int>() == 1
+    return sampling.IsHolding<int>() && sampling.UncheckedGet<int>() == MUSD_MOCAP_SAMPLING_VERSION
         ? MUSDMocapAccepted : MUSDMocapUnsupportedVersion;
 }
 
