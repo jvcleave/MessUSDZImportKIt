@@ -244,6 +244,8 @@ For Creator MOCAP SCENE versions 1 and 2, each retained rig can carry held
 `visibility` samples on the same clock as its joint matrices. Sample these
 before drawing linked mesh parts. A zero root scale on a hidden slot is
 represented by visibility while the returned joint matrices stay invertible.
+For capture-frame playback, build one `USDZMocapFrameClock` from the scene's rigs
+and pass its selected time to pose, root-motion and visibility sampling for each slot.
 Pass `includeMappedSkeletons: true` to retain the bind mesh, reference rig and
 authored Skeleton `customData.coMotionJointMap` independently of a baked clip.
 `skeletons` is keyed by the same source path as each mesh skin. A mapped part's
@@ -268,9 +270,15 @@ it does not promise that a host renderer supports all retained values.
 
 ## Limits
 
-`USDZImporter(fileAccess:limits:)` accepts explicit `USDZImportLimits`. The
+`USDZImporter` accepts explicit `USDZImportLimits`. The
 `.standard` default keeps the original policy; `.maps` is an explicit larger
 payload budget. Hosts must bound staging before allocating source bytes.
+
+Hosts can set `requiresCompactMocapScenes: true` to require Creator's compact
+pose sampling marker on MOCAP SCENE imports. OpenUSD checks the composed
+default prim before flattening or baking. A v1 scene or an unmarked v2 scene
+fails at the stage-reading step with `requiresMocapSceneReexport`. The default
+import policy continues to read earlier exports.
 
 | Admission | Standard | Maps |
 | --- | --- | --- |
@@ -295,12 +303,12 @@ can coexist. Cancellation is checked between stages and inside Swift loops;
 an active native composition call completes before cancellation is observed.
 The inspection CLI accepts `--maps` to opt into the same map budget.
 
-Validation text omits default Mesh point, normal and topology arrays, which are
-read directly from the original USDZ by Model I/O. UV arrays, material bindings,
-attribute metadata and time samples remain available for authored validation.
-This avoids rejecting compact binary stages solely because unused geometry
-arrays expand into large text. The source file is unchanged, and geometry still
-passes the same validation and payload limits.
+Validation text omits default Mesh point, normal and topology arrays. After
+baking the start pose, import preparation also omits the sampled joint rotations,
+translations and scales on SkelAnimation prims. Model I/O reads animation from
+the source USDZ. The validator keeps UV arrays, material bindings, attribute
+metadata, performer visibility and sampled properties used for diagnostics.
+`USDLayerReader.flattenedText` retains the joint samples for public layer reads.
 
 This package does not depend on MessScene. In the MESS workspace, MessScene's
 host adapter converts these values into scene resources and reports its own

@@ -54,7 +54,7 @@ for name in ['MessUSDNative', 'MessUSDTBB']:
         if (framework / 'Headers/MessUSDNative.h').read_bytes() != (repo / 'Native/include/MessUSDNative.h').read_bytes():
             raise SystemExit('Distributed native header differs from the bridge header.')
         symbols = subprocess.check_output(['nm', '-gU', str(binary)], text=True)
-        for symbol in ['MUSDFlatten', 'MUSDPrepare', 'MUSDRelease', 'MUSDVersion']:
+        for symbol in ['MUSDFlatten', 'MUSDPrepare', 'MUSDPrepareCheckingMocap', 'MUSDRelease', 'MUSDVersion']:
             if not re.search(r'\b_' + symbol + r'$', symbols, re.M):
                 raise SystemExit(f'Missing native bridge export: {symbol}')
 

@@ -7,13 +7,16 @@ public actor USDZImporter
 {
     private let fileAccess: any USDZFileAccess
     private let limits: USDZImportLimits
+    private let requiresCompactMocapScenes: Bool
     private let reader = USDStageReader()
     private let extractor = USDGeometryExtractor()
 
-    public init(fileAccess: any USDZFileAccess, limits: USDZImportLimits = .standard)
+    /// When requested, reject older Creator MOCAP SCENE exports before geometry preparation.
+    public init(fileAccess: any USDZFileAccess, limits: USDZImportLimits = .standard, requiresCompactMocapScenes: Bool = false)
     {
         self.fileAccess = fileAccess
         self.limits = limits
+        self.requiresCompactMocapScenes = requiresCompactMocapScenes
     }
 
     /// When texture pixels are omitted, authored material/map metadata remains
@@ -63,7 +66,7 @@ public actor USDZImporter
             try Task.checkCancellation()
             stage = .stage
             await progress(stage)
-            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, includeMappedSkeletons: includeMappedSkeletons, includeCameras: includeCameras)
+            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, includeMappedSkeletons: includeMappedSkeletons, includeCameras: includeCameras, requiresCompactMocapScenes: requiresCompactMocapScenes)
             issues = description.issues
             stage = .geometry
             await progress(stage)

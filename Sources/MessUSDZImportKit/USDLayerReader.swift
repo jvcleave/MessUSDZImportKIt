@@ -8,18 +8,25 @@ public enum USDLayerReader
     /// Read a composed local USD layer as USDA. Keep the source accessible until this returns.
     public static func flattenedText(sourceURL: URL, maximumBytes: Int) async throws -> Data
     {
-        try await read { resourcePath in
+        try await read
+        { resourcePath in
             var result = MUSDFlatten(sourceURL.path, resourcePath, maximumBytes)
             defer { MUSDRelease(result) }
             return try takeText(&result)
         }
     }
 
-    static func prepare(sourceURL: URL, geometryURL: URL, limits: USDZImportLimits) async throws -> (Data, Set<String>)
+    static func prepare(sourceURL: URL, geometryURL: URL, limits: USDZImportLimits, requiresCompactMocapScenes: Bool) async throws -> (Data, Set<String>)
     {
-        try await read { resourcePath in
-            var result = MUSDPrepare(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes)
+        try await read
+        { resourcePath in
+            var status = MUSDMocapAccepted
+            var result = requiresCompactMocapScenes
+                ? MUSDPrepareCheckingMocap(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes, &status)
+                : MUSDPrepare(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes)
             defer { MUSDRelease(result) }
+            if status == MUSDMocapRequiresReexport { throw USDZImportError.requiresMocapSceneReexport }
+            if status == MUSDMocapUnsupportedVersion { throw USDZImportError.unsupportedContent("unrecognized Creator MOCAP SCENE version") }
             let text = try takeText(&result)
             let bakedPaths = Set(result.bakedMeshPaths.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [])
             return (text, bakedPaths)
@@ -33,8 +40,10 @@ public enum USDLayerReader
         else { throw USDZImportError.nativeReaderFailure("Bundled USD schema resources are missing.") }
         let resourcePath = resources.path
         // OpenUSD waits for Default-QoS oneTBB workers during composition and teardown.
-        let result: Result<Value, Error> = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS) {
+        let result: Result<Value, Error> = await withCheckedContinuation
+        { continuation in
+            DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS)
+            {
                 continuation.resume(returning: Result { try operation(resourcePath) })
             }
         }

@@ -300,8 +300,23 @@ MUSDResult MUSDPackLayer(const char *text, const char *resourcePath, const char 
     }
 }
 
+static MUSDMocapStatus checkMocapSampling(const UsdPrim &root) {
+    if (!root || root.GetPath() != SdfPath("/MocapScene") || root.GetTypeName() != TfToken("Xform"))
+        return MUSDMocapAccepted;
+    const auto schema = root.GetCustomDataByKey(TfToken("mocapSceneVersion"));
+    if (schema.IsEmpty()) return MUSDMocapAccepted;
+    if (!schema.IsHolding<int>()) return MUSDMocapUnsupportedVersion;
+    const int version = schema.UncheckedGet<int>();
+    if (version == 1) return MUSDMocapRequiresReexport;
+    if (version != 2) return MUSDMocapUnsupportedVersion;
+    const auto sampling = root.GetCustomDataByKey(TfToken("mocapPoseSamplingVersion"));
+    if (sampling.IsEmpty()) return MUSDMocapRequiresReexport;
+    return sampling.IsHolding<int>() && sampling.UncheckedGet<int>() == 1
+        ? MUSDMocapAccepted : MUSDMocapUnsupportedVersion;
+}
+
 static MUSDResult prepare(const char *filePath, const char *resourcePath, const char *geometryPath,
-                          size_t maximumBytes, size_t maximumGeometryBytes) {
+                          size_t maximumBytes, size_t maximumGeometryBytes, MUSDMocapStatus *mocapStatus = nullptr) {
     try {
         if (!filePath || !resourcePath || maximumBytes == 0) return failure("Invalid native reader arguments.");
         registerSchemas(resourcePath);
@@ -311,19 +326,32 @@ static MUSDResult prepare(const char *filePath, const char *resourcePath, const 
             errors.Clear();
             return failure("OpenUSD could not open the USDZ stage.");
         }
+        if (mocapStatus) {
+            *mocapStatus = checkMocapSampling(stage->GetDefaultPrim());
+            if (*mocapStatus != MUSDMocapAccepted) return {};
+        }
         auto layer = stage->Flatten();
         std::string bakedPaths;
         if (layer && geometryPath) bakedPaths = bakePose(layer, geometryPath, maximumGeometryBytes);
         if (layer) {
-            // This layer is only for authored validation. Model I/O reads the
-            // original file for geometry. Avoid serializing unused bulk defaults,
-            // but retain time samples, UV values and attribute metadata so static
-            // validation and unsupported-animation diagnostics remain authoritative.
+            // Model I/O reads skinning and joint animation from the original
+            // archive. After the pose bake, the private validation layer needs
+            // only the animation prim and its bindings. Public flattening keeps
+            // the authored joint samples.
             SdfChangeBlock changes;
-            layer->Traverse(SdfPath::AbsoluteRootPath(), [&layer](const SdfPath &path) {
+            layer->Traverse(SdfPath::AbsoluteRootPath(), [&layer, geometryPath](const SdfPath &path) {
                 if (!path.IsPrimPath()) return;
                 auto prim = layer->GetPrimAtPath(path);
-                if (!prim || prim->GetTypeName() != TfToken("Mesh")) return;
+                if (!prim) return;
+                if (geometryPath && prim->GetTypeName() == TfToken("SkelAnimation")) {
+                    for (const auto &attribute : prim->GetAttributes()) {
+                        const auto &name = attribute->GetName();
+                        if (name == "translations" || name == "rotations" || name == "scales")
+                            layer->EraseField(attribute->GetPath(), SdfFieldKeys->TimeSamples);
+                    }
+                    return;
+                }
+                if (prim->GetTypeName() != TfToken("Mesh")) return;
                 for (const auto &attribute : prim->GetAttributes()) {
                     const auto &name = attribute->GetName();
                     if (name == "points" || name == "normals" ||
@@ -361,6 +389,14 @@ MUSDResult MUSDPrepare(const char *filePath, const char *resourcePath, const cha
                        size_t maximumBytes, size_t maximumGeometryBytes) {
     if (!geometryPath || maximumGeometryBytes == 0) return failure("Invalid geometry staging arguments.");
     return prepare(filePath, resourcePath, geometryPath, maximumBytes, maximumGeometryBytes);
+}
+
+MUSDResult MUSDPrepareCheckingMocap(const char *filePath, const char *resourcePath, const char *geometryPath,
+                                    size_t maximumBytes, size_t maximumGeometryBytes, MUSDMocapStatus *status) {
+    if (!status) return failure("Missing mocap status.");
+    *status = MUSDMocapAccepted;
+    if (!geometryPath || maximumGeometryBytes == 0) return failure("Invalid geometry staging arguments.");
+    return prepare(filePath, resourcePath, geometryPath, maximumBytes, maximumGeometryBytes, status);
 }
 
 void MUSDRelease(MUSDResult result) {

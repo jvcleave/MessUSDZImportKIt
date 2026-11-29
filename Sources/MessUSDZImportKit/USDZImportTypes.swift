@@ -242,6 +242,7 @@ public enum USDZImportError: Error, LocalizedError, Sendable
     case unsupportedExtension
     case sourceUnavailable
     case invalidArchive
+    case requiresMocapSceneReexport
     case invalidSourceMetadata
     case emptyGeometry
     case nativeReaderFailure(String)
@@ -259,6 +260,7 @@ public enum USDZImportError: Error, LocalizedError, Sendable
             case .unsupportedExtension: return "Import requires a local USDZ file."
             case .sourceUnavailable: return "The USDZ file could not be read."
             case .invalidArchive: return "The USDZ archive is corrupt or invalid."
+            case .requiresMocapSceneReexport: return "This MOCAP SCENE uses an older export format. Re-export it from MessCharacterCreator."
             case .invalidSourceMetadata: return "The model has invalid source units or sample time."
             case .emptyGeometry: return "The model has no supported mesh geometry."
             case let .nativeReaderFailure(detail), let .operationFailed(detail): return detail

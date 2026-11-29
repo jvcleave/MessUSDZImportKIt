@@ -260,10 +260,11 @@ actor USDStageReader
         geometryURL: URL,
         limits: USDZImportLimits,
         includeMappedSkeletons: Bool = false,
-        includeCameras: Bool = false
+        includeCameras: Bool = false,
+        requiresCompactMocapScenes: Bool = false
     ) async throws -> USDStageDescription
     {
-        let (data, bakedPaths) = try await USDLayerReader.prepare(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits)
+        let (data, bakedPaths) = try await USDLayerReader.prepare(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, requiresCompactMocapScenes: requiresCompactMocapScenes)
         var lexer = Lexer(bytes: Array(data))
         var stage: [String: Value] = [:]
         var provenance: [String: Value] = [:]

@@ -5,6 +5,10 @@ import simd
 /// use skeleton space. The skeleton's placement converts that space to Y-up.
 public struct USDZSkeletalRig: Codable, Sendable
 {
+    /// Set to true on a binary property-list encoder to store sample buffers contiguously.
+    /// Ordinary rig encoding keeps its existing field representation.
+    public static let encodePackedSamples = CodingUserInfoKey(rawValue: "MessUSDZImportKit.packedSamplesV1")!
+
     struct Transform: Codable, Sendable
     {
         let x: SIMD4<Float>
@@ -42,6 +46,65 @@ public struct USDZSkeletalRig: Codable, Sendable
         /// Sample-major values in the animation's joint order. Rotations are xyzw.
         let values: [SIMD4<Float>]
         let holdsSamples: Bool
+
+        private enum CodingKeys: CodingKey { case times, values, holdsSamples, timesLE, valuesLE }
+
+        init(times: [TimeInterval], values: [SIMD4<Float>], holdsSamples: Bool)
+        {
+            self.times = times
+            self.values = values
+            self.holdsSamples = holdsSamples
+        }
+
+        init(from decoder: Decoder) throws
+        {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            holdsSamples = try fields.decode(Bool.self, forKey: .holdsSamples)
+            if fields.contains(.valuesLE)
+            {
+                let clock = try fields.decode(Data.self, forKey: .timesLE)
+                let samples = try fields.decode(Data.self, forKey: .valuesLE)
+                let frameCount = clock.count / MemoryLayout<Double>.stride
+                let vectorCount = samples.count / MemoryLayout<SIMD4<Float>>.stride
+                guard clock.count.isMultiple(of: MemoryLayout<Double>.stride), (1 ... 16384).contains(frameCount),
+                      samples.count.isMultiple(of: MemoryLayout<SIMD4<Float>>.stride),
+                      vectorCount.isMultiple(of: frameCount), (1 ... 512).contains(vectorCount / frameCount)
+                else { throw USDZImportError.invalidSourceMetadata }
+                times = Self.unpack(clock, as: Double.self)
+                values = Self.unpack(samples, as: SIMD4<Float>.self)
+            }
+            else
+            {
+                times = try fields.decode([TimeInterval].self, forKey: .times)
+                values = try fields.decode([SIMD4<Float>].self, forKey: .values)
+            }
+        }
+
+        func encode(to encoder: Encoder) throws
+        {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(holdsSamples, forKey: .holdsSamples)
+            if encoder.userInfo[USDZSkeletalRig.encodePackedSamples] as? Bool == true
+            {
+                try fields.encode(times.withUnsafeBytes { Data($0) }, forKey: .timesLE)
+                try fields.encode(values.withUnsafeBytes { Data($0) }, forKey: .valuesLE)
+            }
+            else
+            {
+                try fields.encode(times, forKey: .times)
+                try fields.encode(values, forKey: .values)
+            }
+        }
+
+        // All supported macOS architectures store Float64 and SIMD4<Float32> little endian.
+        private static func unpack<T: BitwiseCopyable>(_ data: Data, as: T.Type) -> [T]
+        {
+            [T](unsafeUninitializedCapacity: data.count / MemoryLayout<T>.stride)
+            { buffer, count in
+                _ = data.copyBytes(to: UnsafeMutableRawBufferPointer(buffer))
+                count = buffer.count
+            }
+        }
 
         func interval(_ time: TimeInterval, trackCount: Int) -> (first: Int, last: Int, fraction: Float)
         {
@@ -227,6 +290,12 @@ public struct USDZMeshSkin: Codable, Sendable
     {
         public let joint: UInt32
         public let weight: Float
+
+        public init(joint: UInt32, weight: Float)
+        {
+            self.joint = joint
+            self.weight = weight
+        }
     }
 
     public let skeletonPath: String
@@ -234,6 +303,15 @@ public struct USDZMeshSkin: Codable, Sendable
     public let normals: [SIMD3<Float>]
     public let influencesPerVertex: Int
     public let influences: [Influence]
+
+    public init(skeletonPath: String, positions: [SIMD3<Float>], normals: [SIMD3<Float>], influencesPerVertex: Int, influences: [Influence])
+    {
+        self.skeletonPath = skeletonPath
+        self.positions = positions
+        self.normals = normals
+        self.influencesPerVertex = influencesPerVertex
+        self.influences = influences
+    }
 
     var byteCount: Int { positions.count * 32 + influences.count * 8 }
 

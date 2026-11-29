@@ -59,7 +59,8 @@ struct USDZImporterTests
         _ = try await reader.read(sourceURL: source, geometryURL: geometry, limits: USDZImportLimits(maximumStagePrims: 2))
     }
 
-    @Test(arguments: [1, 2]) func importsInitiallyAbsentMocapSlotWithBlockedConfidence(version: Int) async throws
+    @Test(arguments: [(1, false), (2, false), (2, true)])
+    func importsInitiallyAbsentMocapSlotWithBlockedConfidence(version: Int, compact: Bool) async throws
     {
         let namespace = version == 1 ? "comotion" : "mocap"
         let layer = """
@@ -73,7 +74,10 @@ struct USDZImporterTests
             timeCodesPerSecond = 30
         )
         def Xform "MocapScene" (
-            customData = { int mocapSceneVersion = \(version) }
+            customData = {
+                int mocapSceneVersion = \(version)
+                \(compact ? "int mocapPoseSamplingVersion = 1" : "")
+            }
         )
         {
             def SkelRoot "Mesh_01"
@@ -117,10 +121,36 @@ struct USDZImporterTests
         { directory in
             let url = directory.appendingPathComponent("MocapScene.usdz")
             try USDZLayerArchive.write(layer: layer, images: [], workspace: directory, destination: url)
-            let importer = USDZImporter(fileAccess: files)
+            if !compact
+            {
+                let strict = USDZImporter(fileAccess: files, requiresCompactMocapScenes: true)
+                do
+                {
+                    _ = try await strict.importFile(url)
+                    Issue.record("Expected the earlier Creator export to require re-export")
+                }
+                catch let failure as USDZImportFailure
+                {
+                    #expect(failure.stage == .stage)
+                    guard case .requiresMocapSceneReexport = failure.reason else { throw failure }
+                }
+            }
+            let importer = USDZImporter(fileAccess: files, requiresCompactMocapScenes: compact)
             let result = try await importer.importFile(url, includeSkeletalAnimation: true)
             let rig = try #require(result.skeletalRigs["/MocapScene/Mesh_01/Rig"])
             let visibility = try #require(rig.visibility)
+            let clock = try #require(USDZMocapFrameClock(rigs: result.skeletalRigs.values))
+            // Frame 2 makes the slot visible and moves its root. A render tick
+            // between capture frames must sample both from the same side of the cut.
+            let before = clock.sampleTime(at: 1.5 / 30)
+            let after = clock.sampleTime(at: 2.5 / 30)
+            #expect(!visibility.isVisible(at: before))
+            #expect(visibility.isVisible(at: after))
+            #expect(clock.sampleTime(at: (2.0 / 30).nextDown) == before)
+            #expect(clock.sampleTime(at: 2 / 30) == after)
+            #expect(try rig.jointMatrices(at: before) == rig.jointMatrices(at: 1 / 30))
+            #expect(try rig.jointMatrices(at: after) == rig.jointMatrices(at: 2 / 30))
+            #expect(rig.rootTranslation(at: after) == SIMD3(1, 0, 0))
             #expect(!visibility.isVisible(at: 0))
             #expect(!visibility.isVisible(at: (2.0 / 30).nextDown))
             #expect(visibility.isVisible(at: 2 / 30))
@@ -355,10 +385,16 @@ struct USDZImporterTests
     @Test func retainsAuthoredSkeletalMotionWithBindGeometry() async throws
     {
         let url = try #require(Bundle.module.url(forResource: "posed-skinning", withExtension: "usdz", subdirectory: "Fixtures"))
-        let result = try await USDZImporter(fileAccess: FixtureFiles()).importFile(url, includeSkeletalAnimation: true)
+        var limits = USDZImportLimits.standard
+        let publicLayer = try await USDLayerReader.flattenedText(sourceURL: url, maximumBytes: limits.maximumStageBytes)
+        #expect(String(decoding: publicLayer, as: UTF8.self).contains("translations.timeSamples"))
+        // Only private validation can fit this budget. Playback still needs both translation keys.
+        limits.maximumStageBytes = publicLayer.count - 1
+        let result = try await USDZImporter(fileAccess: FixtureFiles(), limits: limits).importFile(url, includeSkeletalAnimation: true)
         let weighted = try #require(result.nodes.first { $0.sourcePath == "/Root/Weighted" }?.parts.first)
         let skin = try #require(weighted.skin)
         let rig = try #require(result.skeletalRigs[skin.skeletonPath])
+        #expect(USDZMocapFrameClock(rigs: result.skeletalRigs.values) == nil)
         let origin = try #require(skin.positions.firstIndex(of: .zero))
         let start = rig.worldTransform * SIMD4(weighted.geometry.positions[origin], 1)
         #expect(simd_distance(start, SIMD4<Float>(2.5, 2.5, 0, 1)) < 0.0001)
@@ -366,6 +402,25 @@ struct USDZImporterTests
         let midpoint = try #require(rig.jointMatrices(at: 0.5).first)
         let world = rig.worldTransform * midpoint * SIMD4(skin.positions[origin], 1)
         #expect(simd_distance(world, SIMD4<Float>(9.25, 2.5, 0, 1)) < 0.0001)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        for packed in [false, true]
+        {
+            encoder.userInfo[USDZSkeletalRig.encodePackedSamples] = packed
+            let data = try encoder.encode(rig)
+            let restored = try PropertyListDecoder().decode(USDZSkeletalRig.self, from: data)
+            #expect(try restored.jointMatrices(at: 0.5) == rig.jointMatrices(at: 0.5))
+            var fields = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+            var translations = try #require(fields["translations"] as? [String: Any])
+            #expect((translations["valuesLE"] is Data) == packed)
+            if packed
+            {
+                translations["valuesLE"] = Data([0])
+                fields["translations"] = translations
+                let truncated = try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
+                #expect(throws: USDZImportError.self) { try PropertyListDecoder().decode(USDZSkeletalRig.self, from: truncated) }
+            }
+        }
         #expect(result.issues.contains { $0.sourcePath == "/Root/Weighted" } == false)
         #expect(result.nodes.first { $0.sourcePath == "/Root/Rigid" }?.parts.first?.skin == nil)
     }

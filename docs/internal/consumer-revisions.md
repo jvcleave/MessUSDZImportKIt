@@ -1,0 +1,32 @@
+# MessUSDZImportKit and MessUSDZArchiveKit consumer revisions
+
+Snapshot as of November 29, 2026. `MessUSDZImportKit` reads USDZ and provides the OpenUSD bridge that Creator uses to write binary USD layers. Its sister package, `MessUSDZArchiveKit`, packages staged USD layers and assets into the final `.usdz` file.
+
+## MessUSDZImportKit consumers
+
+Importer `main` was at `7c93815` (Preserve joint paths in mapped USDZ skeletons). MessScene and MESS load the importer from the MESS bundle checkout. The Creator projects and Fabric’s BodyMeshProvider declare exact Git revisions. [Importer main commit](https://github.com/jvcleave/MessUSDZImportKIt/commit/7c9381568d4844df78028764c109bb5f51240ab1)
+
+| Consumer | Importer revision | Dependency and verification |
+| --- | --- | --- |
+| MessScene via `MessSceneKit` | `7c93815` | The manifest uses `../../../../MessUSDZImportKit`. The local checkout and the MESS bundle’s submodule pin matched. Builds through this path also pick up local source edits. [Manifest](https://github.com/jvcleave/MessSceneApp/blob/a49c3530c14cb9314ff4c99cc9d74fc8f5389720/Packages/MessSceneKit/Package.swift#L39), [Bundle submodule](https://github.com/jvcleave/MESS_BUNDLE/tree/9c5ab83f97546967fecd1967661224a176b14bdf/MessUSDZImportKit) |
+| MessCharacterCreatorApp `main` | `1967d8a` | The manifest and the SwiftPM and Xcode lockfiles pin the stage-read QoS change. This revision is one commit behind importer `main`. [Manifest](https://github.com/jvcleave/MessCharacterCreatorApp/blob/955e43d2be036b3b39d0b201014ec40cd6efa5e1/Package.swift#L13), [Importer commit](https://github.com/jvcleave/MessUSDZImportKIt/commit/1967d8a34b816c86177a0ede1f0a3d9237cc6f4e) |
+| MessCharacterCreator `main` and `codex/mocap-scene-gallery` | `7fe736d` | Both branches pin this commit in the manifest and both lockfiles. It comes from the importer’s `codex/usdc-writer-qos` branch and adds the binary-layer write QoS change on top of `ce39e52`. [Main manifest](https://github.com/jvcleave/MessCharacterCreator/blob/00b18a22c9a3b3d7f1761b4431f9103ea3b7db51/Package.swift#L14), [Feature branch manifest](https://github.com/jvcleave/MessCharacterCreator/blob/75f7ba258b3dadf2e39ee58d4beef02ff1436842/Package.swift#L14), [Importer commit](https://github.com/jvcleave/MessUSDZImportKIt/commit/7fe736d9b1fd38510814a5003b802d2395a05537) |
+| JVC_FABRIC_PLUGINS via BodyMeshProvider | `bd7649d` | BodyMeshProvider’s Xcode project pins this revision, eight commits behind importer `main`. The project lockfile and the locally generated Fabric workspace lockfile agree. [Xcode package reference](https://github.com/jvcleave/FabricBodyMeshProvider/blob/efa8fc09affce48a1de7682021f0760455347578/BodyMeshProvider/BodyMeshProvider.xcodeproj/project.pbxproj#L453-L456), [Importer commit](https://github.com/jvcleave/MessUSDZImportKIt/commit/bd7649db602c78ca91a4391bfd76f36ec58752a7) |
+
+The MESS app links the local `MessSceneKit` package, so it uses the same importer checkout as MessScene. [MESS app project](https://github.com/jvcleave/JVCDataMosh/blob/8571c249bea7c207c9850ece71f0576a964eee66/MessApp.xcodeproj/project.pbxproj#L1843-L1845)
+
+EarthKit’s Swift package graph contains `MessGLBKit` and `MessUSDZArchiveKit`. EarthKit uses Apple’s Model I/O to write `.usdc` geometry layers and read geometry from its USDZ exports. [EarthKit lockfile](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Package.resolved), [Geometry writer](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Sources/MessEarthKit/Tiles/EarthUSDZGeometry.swift#L33), [Export reader](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Sources/MessEarthKit/API/EarthUSDZExportReader.swift#L91)
+
+For supported static GLB imports, MessScene calls EarthKit to write a USDZ and then calls ImportKit from `SceneCanonicalGLBImport` to read that archive. [MessScene conversion](https://github.com/jvcleave/MessSceneApp/blob/a49c3530c14cb9314ff4c99cc9d74fc8f5389720/Packages/MessSceneKit/Sources/MessSceneEditor/Models/SceneEarthCaptureModelImporter.swift#L314-L326), [MessScene import](https://github.com/jvcleave/MessSceneApp/blob/a49c3530c14cb9314ff4c99cc9d74fc8f5389720/Packages/MessSceneKit/Sources/MessSceneEditor/Models/SceneCanonicalGLBImport.swift#L18)
+
+## MessUSDZArchiveKit consumers
+
+`MessCharacterCreator` and `MessEarthKit` both declare exact version `0.1.0`. Their SwiftPM and Xcode lockfiles resolve it to `e2a7701`, which matches the release tag. The writer streams staged files into the archive as stored ZIP members, with the root layer first and member payloads aligned to 64 bytes. [ArchiveKit 0.1.0](https://github.com/jvcleave/MessUSDZArchiveKit/tree/0.1.0), [Creator manifest](https://github.com/jvcleave/MessCharacterCreator/blob/00b18a22c9a3b3d7f1761b4431f9103ea3b7db51/Package.swift#L13), [EarthKit manifest](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Package.swift#L14)
+
+EarthKit calls `USDZArchiveWriter` from its USDZ exporter and its static GLB-to-USDZ converter. [EarthUSDZExporter](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Sources/MessEarthKit/API/EarthUSDZExporter.swift#L262-L265), [EarthStaticGLBUSDZConverter](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Sources/MessEarthKit/API/EarthStaticGLBUSDZConverter.swift#L194-L196)
+
+### Creator USDZ export flow
+
+1. `CharacterUSDZEncoder` authors the USD scene for character, motion clip, and motion capture scene exports. [CharacterUSDZEncoder](https://github.com/jvcleave/MessCharacterCreator/blob/00b18a22c9a3b3d7f1761b4431f9103ea3b7db51/Sources/MessCharacterCreatorKit/Export/CharacterUSDZEncoder.swift#L21-L106)
+2. `CharacterUSDZArchive` calls ImportKit’s `USDBinaryLayer.write` to serialize the authored scene to a binary `.usdc` root layer and an optional shared `Human.usdc` layer. [Binary layer writes](https://github.com/jvcleave/MessCharacterCreator/blob/00b18a22c9a3b3d7f1761b4431f9103ea3b7db51/Sources/MessCharacterCreatorKit/Export/CharacterUSDZArchive.swift#L34-L42)
+3. ArchiveKit’s `USDZArchiveWriter` packages the layers and textures into the final `.usdz`. When a motion capture export includes source audio, Creator adds it as `audio/Source.m4a`. [Archive assembly](https://github.com/jvcleave/MessCharacterCreator/blob/00b18a22c9a3b3d7f1761b4431f9103ea3b7db51/Sources/MessCharacterCreatorKit/Export/CharacterUSDZArchive.swift#L44-L60)

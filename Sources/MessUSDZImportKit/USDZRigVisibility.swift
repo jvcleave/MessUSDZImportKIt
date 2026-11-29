@@ -1,5 +1,55 @@
 import Foundation
 
+/// One recorded pose and presence sample for every body in a Creator MOCAP SCENE.
+public struct USDZMocapFrameClock: Sendable
+{
+    private let frames: [(start: TimeInterval, sample: TimeInterval)]
+
+    public init?(rigs: some Sequence<USDZSkeletalRig>)
+    {
+        var keys: Set<TimeInterval> = []
+        for rig in rigs
+        {
+            guard let visibility = rig.visibility else { continue }
+            keys.formUnion(rig.translations.times)
+            keys.formUnion(rig.rotations.times)
+            keys.formUnion(rig.scales.times)
+            keys.formUnion(visibility.samples.map(\.time))
+        }
+        guard !keys.isEmpty else { return nil }
+        // Creator writes a pose at every capture tick. Model I/O timestamps use
+        // tick * interval, while USD visibility uses tick / rate. Reconcile the
+        // two Double representations only for keys on that grid.
+        let interval = keys.lazy.filter { $0 > 0 }.min()
+        let rate = interval.map { 1 / $0 }
+        var samplesByStart: [TimeInterval: TimeInterval] = [:]
+        for key in keys
+        {
+            var start = key
+            if let interval, let rate, rate.isFinite
+            {
+                let tick = (key / interval).rounded()
+                if tick * interval == key { start = tick / rate }
+            }
+            samplesByStart[start] = max(samplesByStart[start] ?? start, key)
+        }
+        frames = samplesByStart.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+
+    public func sampleTime(at seconds: TimeInterval) -> TimeInterval
+    {
+        var lower = 0
+        var upper = frames.count
+        while lower < upper
+        {
+            let middle = lower + (upper - lower) / 2
+            if frames[middle].start <= seconds { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return frames[max(0, lower - 1)].sample
+    }
+}
+
 /// Held visibility samples in seconds relative to the stage start.
 public struct USDZRigVisibility: Codable, Sendable
 {
