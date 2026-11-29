@@ -36,8 +36,9 @@ local artifacts; no Git LFS setup or private release-asset authentication is nee
 ## Encode an authored USD layer
 
 `USDBinaryLayer.write(_:to:)` serializes an authored USDA layer as a USDC
-file through bundled OpenUSD. Call it on a file worker with a fresh staged
-destination. The caller supplies texture assets and publishes any final package.
+file through bundled OpenUSD. Await the write to a fresh staged destination.
+The native encoder runs at Default QoS to match its oneTBB workers. The caller
+supplies texture assets and publishes any final package.
 
 ## Rebuilding native artifacts
 
