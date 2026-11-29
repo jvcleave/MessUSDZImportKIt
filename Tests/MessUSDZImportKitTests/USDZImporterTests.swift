@@ -41,6 +41,27 @@ struct USDZImporterTests
         #expect(playback == TwoDancerFixture.expected)
     }
 
+    @Test func projectsOnlyCapturePlaybackFields() async throws
+    {
+        let archive = try await TwoDancerFixture.referenceArchive()
+        try await FixtureFiles().withTemporaryDirectory
+        { directory in
+            let url = directory.appendingPathComponent("tracks.usdz")
+            try archive.write(to: url)
+            #expect(try await USDLayerReader.playbackKind(sourceURL: url) == .captureScene)
+            let bytes = try await USDLayerReader.captureMetadata(sourceURL: url, maximumBytes: 4096)
+            let layer = String(decoding: bytes, as: UTF8.self)
+            #expect(layer.contains("mocap:trackID = 9007199254740993"))
+            #expect(layer.contains("2: None"))
+            #expect(layer.contains("timeCodesPerSecond = 4"))
+            #expect(!layer.contains("SkelAnimation"))
+            #expect(!layer.contains("def Mesh"))
+            await #expect(throws: USDZImportError.self) {
+                try await USDLayerReader.captureMetadata(sourceURL: url, maximumBytes: bytes.count - 1)
+            }
+        }
+    }
+
     @Test func stagePrimBudgetCountsOpenAncestorsAndAcceptsExactLimit() async throws
     {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZPrimBudget-" + UUID().uuidString)

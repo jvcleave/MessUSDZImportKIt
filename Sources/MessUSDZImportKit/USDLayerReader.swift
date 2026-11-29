@@ -16,6 +16,42 @@ public enum USDLayerReader
         }
     }
 
+    public enum PlaybackKind: Sendable { case rigged, animated, captureScene }
+
+    /// Classify a local export by its composed capture root or bound joint animation.
+    public static func playbackKind(sourceURL: URL) async throws -> PlaybackKind
+    {
+        try await inspectPlayback(sourceURL, includeMetadata: false, maximumBytes: 1).0
+    }
+
+    /// Canonical USDA containing only the capture clock, slot attributes and source
+    /// audio reference. The host keeps the local USDZ accessible during the read.
+    public static func captureMetadata(sourceURL: URL, maximumBytes: Int) async throws -> Data
+    {
+        let (_, metadata) = try await inspectPlayback(sourceURL, includeMetadata: true, maximumBytes: maximumBytes)
+        guard let metadata else { throw USDZImportError.unsupportedContent("missing MOCAP SCENE root") }
+        return metadata
+    }
+
+    private static func inspectPlayback(_ url: URL, includeMetadata: Bool, maximumBytes: Int) async throws -> (PlaybackKind, Data?)
+    {
+        guard maximumBytes > 0 else { throw USDZImportError.capacityExceeded }
+        return try await read
+        { resources in
+            var kind = MUSDStaticModel
+            var result = MUSDInspectPlayback(url.path, resources, maximumBytes, includeMetadata ? 1 : 0, &kind)
+            defer { MUSDRelease(result) }
+            if let error = result.error { throw USDZImportError.nativeReaderFailure(String(cString: error)) }
+            switch kind
+            {
+                case MUSDStaticModel: return (.rigged, nil)
+                case MUSDSkeletalAnimation: return (.animated, nil)
+                case MUSDCaptureScene: return (.captureScene, includeMetadata ? try takeText(&result) : nil)
+                default: throw USDZImportError.invalidSourceMetadata
+            }
+        }
+    }
+
     static func prepare(sourceURL: URL, geometryURL: URL, limits: USDZImportLimits, requiresCompactMocapScenes: Bool) async throws -> (Data, Set<String>)
     {
         try await read

@@ -14,6 +14,7 @@
 #include <pxr/usd/usdSkel/animation.h>
 #include <pxr/usd/usdSkel/bakeSkinning.h>
 #include <pxr/usd/usdSkel/cache.h>
+#include <pxr/usd/usdSkel/bindingAPI.h>
 #include <pxr/usd/usdSkel/root.h>
 #include <pxr/usd/usdSkel/skeletonQuery.h>
 #include <tbb/task_arena.h>
@@ -313,6 +314,80 @@ static MUSDMocapStatus checkMocapSampling(const UsdPrim &root) {
     if (sampling.IsEmpty()) return MUSDMocapRequiresReexport;
     return sampling.IsHolding<int>() && sampling.UncheckedGet<int>() == MUSD_MOCAP_SAMPLING_VERSION
         ? MUSDMocapAccepted : MUSDMocapUnsupportedVersion;
+}
+
+static MUSDPlaybackKind playbackKind(const UsdStageRefPtr &stage) {
+    auto root = stage->GetPrimAtPath(SdfPath("/" MUSD_MOCAP_ROOT_NAME));
+    if (root && root.GetTypeName() == TfToken("Xform")) return MUSDCaptureScene;
+    for (const auto &prim : stage->Traverse()) {
+        if (!prim.IsA<UsdSkelSkeleton>()) continue;
+        UsdSkelAnimation animation(UsdSkelBindingAPI(prim).GetInheritedAnimationSource());
+        if (animation && (animation.GetRotationsAttr().GetNumTimeSamples() ||
+                          animation.GetTranslationsAttr().GetNumTimeSamples() ||
+                          animation.GetScalesAttr().GetNumTimeSamples())) return MUSDSkeletalAnimation;
+    }
+    return MUSDStaticModel;
+}
+
+static void projectProperty(const UsdPrim &source, const UsdPrim &dest, const TfToken &name) {
+    const auto attr = source.GetAttribute(name);
+    if (attr && attr.IsAuthored() && !attr.FlattenTo(dest))
+        throw std::runtime_error("Unable to read capture property " + attr.GetPath().GetString());
+}
+
+MUSDResult MUSDInspectPlayback(const char *filePath, const char *resourcePath, size_t maximumBytes,
+                               int includeCaptureMetadata, MUSDPlaybackKind *kind) {
+    try {
+        if (!filePath || !resourcePath || !kind || !maximumBytes) return failure("Invalid playback inspection arguments.");
+        registerSchemas(resourcePath);
+        TfErrorMark errors;
+        auto stage = UsdStage::Open(filePath);
+        if (!stage) return failure("OpenUSD could not open the playback stage.");
+        *kind = playbackKind(stage);
+        if (!errors.IsClean()) return failure("OpenUSD could not inspect the playback bindings.");
+        if (!includeCaptureMetadata || *kind != MUSDCaptureScene) return {};
+
+        // Resolve just these properties, including composition offsets and value
+        // blocks. A full stage flatten would expand every performer's joint arrays.
+        auto output = UsdStage::CreateInMemory();
+        for (const auto &name : {"startTimeCode", "endTimeCode", "timeCodesPerSecond"}) {
+            TfToken key(name);
+            VtValue value;
+            if (stage->HasAuthoredMetadata(key) && stage->GetMetadata(key, &value))
+                output->SetMetadata(key, value);
+        }
+        auto root = stage->GetPrimAtPath(SdfPath("/" MUSD_MOCAP_ROOT_NAME));
+        auto destRoot = output->DefinePrim(root.GetPath(), root.GetTypeName());
+        const TfToken key(MUSD_MOCAP_VERSION_KEY);
+        const auto version = root.GetCustomDataByKey(key);
+        if (!version.IsEmpty()) destRoot.SetCustomDataByKey(key, version);
+        const std::string prefix = version.IsHolding<int>() && version.UncheckedGet<int>() == 1 ? "comotion:" : "mocap:";
+        for (const auto &child : root.GetChildren()) {
+            if (isMocapSlot(child, root)) {
+                auto dest = output->DefinePrim(child.GetPath(), child.GetTypeName());
+                for (const auto &name : {"bodySlot", "confidence", "hasDetection"})
+                    projectProperty(child, dest, TfToken(prefix + name));
+                projectProperty(child, dest, TfToken("mocap:trackID"));
+            } else if (child.GetName() == TfToken("SourceAudio") && child.GetTypeName() == TfToken("SpatialAudio")) {
+                auto dest = output->DefinePrim(child.GetPath(), child.GetTypeName());
+                projectProperty(child, dest, TfToken("filePath"));
+            }
+        }
+        std::string text;
+        if (!output->GetRootLayer()->ExportToString(&text) || !errors.IsClean())
+            return failure("OpenUSD could not read capture metadata.");
+        if (text.size() > maximumBytes) return failure("Capture metadata exceeds the import capacity.");
+        MUSDResult result = {};
+        result.data = static_cast<uint8_t *>(malloc(text.size()));
+        if (!result.data) return failure("Unable to allocate capture metadata.");
+        memcpy(result.data, text.data(), text.size());
+        result.size = text.size();
+        return result;
+    } catch (const std::exception &error) {
+        return failure(error.what());
+    } catch (...) {
+        return failure("The native playback inspection failed.");
+    }
 }
 
 static MUSDResult prepare(const char *filePath, const char *resourcePath, const char *geometryPath,
