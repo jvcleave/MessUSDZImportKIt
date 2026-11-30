@@ -11,6 +11,12 @@ It runs in process through a narrow C bridge; the application does not invoke
 Model I/O handles geometry extraction inside a worker actor. Native objects never
 escape the package.
 
+To read the Creator capture camera independently of the performers, call
+`try await USDLayerReader.mocapSourceCamera(sourceURL:)`. It opens
+`/MocapScene/SourceCamera` and its ancestors, returning the centered perspective
+lens, world transform and clipping in Y-up meters, and source pixel dimensions.
+The host keeps the file accessible during the call.
+
 ## Requirements and quick start
 
 - Apple Silicon Mac running macOS 15.6 or newer; Xcode with Swift 6.2 or newer.

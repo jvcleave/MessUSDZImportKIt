@@ -9,6 +9,8 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/relationship.h>
+#include <pxr/usd/usdGeom/camera.h>
+#include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdSkel/animation.h>
@@ -333,6 +335,61 @@ static void projectProperty(const UsdPrim &source, const UsdPrim &dest, const Tf
     const auto attr = source.GetAttribute(name);
     if (attr && attr.IsAuthored() && !attr.FlattenTo(dest))
         throw std::runtime_error("Unable to read capture property " + attr.GetPath().GetString());
+}
+
+MUSDResult MUSDReadMocapCamera(const char *filePath, const char *resourcePath, MUSDMocapCamera *output) {
+    try {
+        if (!filePath || !resourcePath || !output) return failure("Invalid source camera arguments.");
+        registerSchemas(resourcePath);
+        TfErrorMark errors;
+        const SdfPath path("/" MUSD_MOCAP_ROOT_NAME "/SourceCamera");
+        UsdStagePopulationMask mask;
+        mask.Add(path);
+        const auto stage = UsdStage::OpenMasked(filePath, mask);
+        if (!stage) return failure("OpenUSD could not open the source camera stage.");
+        const UsdGeomCamera camera(stage->GetPrimAtPath(path));
+        if (!camera) return failure("Missing Camera at /MocapScene/SourceCamera.");
+        const auto time = UsdTimeCode(stage->GetStartTimeCode());
+        const auto unit = UsdGeomGetStageMetersPerUnit(stage);
+        if (UsdGeomGetStageUpAxis(stage) != UsdGeomTokens->y || !std::isfinite(unit) || unit <= 0)
+            return failure("Expected a Y-up Creator camera stage with positive metersPerUnit.");
+        const auto lens = camera.GetCamera(time);
+        const auto clipping = lens.GetClippingRange();
+        const auto horizontal = lens.GetHorizontalAperture(), vertical = lens.GetVerticalAperture();
+        if (lens.GetProjection() != GfCamera::Perspective || lens.GetHorizontalApertureOffset() != 0 ||
+            lens.GetVerticalApertureOffset() != 0 || !(horizontal > 0 && vertical > 0 && lens.GetFocalLength() > 0))
+            return failure("Expected a centered perspective Creator source camera.");
+        GfVec2i resolution;
+        const auto resolutionAttr = camera.GetPrim().GetAttribute(TfToken("mocap:sourceResolution"));
+        if (!resolutionAttr || !resolutionAttr.Get(&resolution, time) || resolution[0] <= 0 || resolution[1] <= 0)
+            return failure("SourceCamera requires a positive mocap:sourceResolution.");
+        MUSDMocapCamera value = {};
+        value.width = resolution[0];
+        value.height = resolution[1];
+        value.verticalFovDegrees = lens.GetFieldOfView(GfCamera::FOVVertical);
+        value.aspectRatio = horizontal / vertical;
+        value.nearMeters = clipping.GetMin() * unit;
+        value.farMeters = clipping.GetMax() * unit;
+        if (!(value.verticalFovDegrees > 0 && value.verticalFovDegrees < 180 && value.aspectRatio > 0 &&
+              std::isfinite(value.aspectRatio) && value.nearMeters > 0 && value.farMeters > value.nearMeters &&
+              std::isfinite(value.farMeters)))
+            return failure("Invalid source camera lens or clipping range.");
+        const auto matrix = camera.ComputeLocalToWorldTransform(time);
+        if (!(std::abs(matrix.GetDeterminant()) > 1e-12)) return failure("Singular source camera transform.");
+        // USD rows become simd columns. Convert only translation into meters.
+        for (int row = 0; row < 4; ++row) for (int column = 0; column < 4; ++column) {
+            const float component = matrix[row][column] * (row == 3 && column < 3 ? unit : 1);
+            if (!std::isfinite(component)) return failure("Nonfinite source camera transform.");
+            value.worldTransform[4 * row + column] = component;
+        }
+        if (!errors.IsClean()) return failure("OpenUSD could not read the source camera.");
+        *output = value;
+        return {};
+    } catch (const std::exception &error) {
+        return failure(error.what());
+    } catch (...) {
+        return failure("OpenUSD source camera read failed.");
+    }
 }
 
 MUSDResult MUSDInspectPlayback(const char *filePath, const char *resourcePath, size_t maximumBytes,

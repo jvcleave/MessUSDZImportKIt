@@ -13,6 +13,19 @@ typedef struct {
     char *bakedMeshPaths;
 } MUSDResult;
 
+typedef struct {
+    float worldTransform[16];
+    float verticalFovDegrees;
+    float aspectRatio;
+    float nearMeters;
+    float farMeters;
+    int32_t width;
+    int32_t height;
+} MUSDMocapCamera;
+
+/// Reads the centered perspective SourceCamera and its ancestors at the stage start time.
+__attribute__((visibility("default"))) MUSDResult MUSDReadMocapCamera(const char *filePath, const char *resourcePath, MUSDMocapCamera *output);
+
 /// Composes bounded validation text through bundled OpenUSD. Default Mesh point,
 /// normal and topology arrays are omitted; geometry is read separately from the source.
 /// Free every result with MUSDRelease.

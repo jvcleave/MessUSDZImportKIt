@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import simd
 import MessUSDNative
 import MessUSDTBB
 
@@ -13,6 +14,25 @@ public enum USDLayerReader
             var result = MUSDFlatten(sourceURL.path, resourcePath, maximumBytes)
             defer { MUSDRelease(result) }
             return try takeText(&result)
+        }
+    }
+
+    /// Read only the Creator source camera at the start of the composed stage.
+    /// The caller keeps the local file accessible for the duration of the read.
+    public static func mocapSourceCamera(sourceURL: URL) async throws -> (camera: USDZCamera, resolution: SIMD2<Int32>)
+    {
+        try await read { resources in
+            var value = MUSDMocapCamera()
+            let result = MUSDReadMocapCamera(sourceURL.path, resources, &value)
+            defer { MUSDRelease(result) }
+            if let error = result.error { throw USDZImportError.nativeReaderFailure(String(cString: error)) }
+            let transform = withUnsafeBytes(of: value.worldTransform) { $0.loadUnaligned(as: simd_float4x4.self) }
+            let camera = USDZCamera(
+                path: USDZMocapSceneFormat.rootPath + "/SourceCamera", name: "SourceCamera",
+                worldTransform: transform, projection: .perspective(verticalFieldOfViewDegrees: value.verticalFovDegrees),
+                aspectRatio: value.aspectRatio, nearClipMeters: value.nearMeters, farClipMeters: value.farMeters
+            )
+            return (camera, SIMD2(value.width, value.height))
         }
     }
 

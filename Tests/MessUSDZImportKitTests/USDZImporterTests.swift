@@ -608,6 +608,47 @@ struct USDZImporterTests
         #expect(result.nodes.compactMap(\.parentID).allSatisfy { nodeIDs.contains($0) })
     }
 
+    @Test func readsMocapCameraWithoutMeshAtComposedWorldPose() async throws
+    {
+        let layer = """
+        #usda 1.0
+        (
+            defaultPrim = "MocapScene"
+            upAxis = "Y"
+            metersPerUnit = 0.5
+        )
+        def Xform "MocapScene" {
+            double3 xformOp:translate = (2, 4, 6)
+            float xformOp:rotateY = 90
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+            def Camera "SourceCamera" {
+                float focalLength = 50
+                float horizontalAperture = 200
+                float verticalAperture = 100
+                float2 clippingRange = (0.02, 100)
+                custom int2 mocap:sourceResolution = (800, 400)
+                double3 xformOp:translate = (0, 0, 4)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }
+        }
+        """
+        try await FixtureFiles().withTemporaryDirectory { directory in
+            let url = directory.appending(path: "Camera.usdz")
+            try USDZLayerArchive.write(layer: layer, images: [], workspace: directory, destination: url)
+            let (camera, resolution) = try await USDLayerReader.mocapSourceCamera(sourceURL: url)
+            #expect(resolution == SIMD2(800, 400))
+            #expect(simd_length(camera.worldTransform.columns.3 - SIMD4(3, 2, 3, 1)) < 0.0001)
+            #expect(simd_length(camera.worldTransform.columns.2 - SIMD4(1, 0, 0, 0)) < 0.0001)
+            guard case let .perspective(fov) = camera.projection else { Issue.record("Expected perspective"); return }
+            #expect(abs(fov - 90) < 0.0001)
+            #expect(camera.aspectRatio == 2 && camera.nearClipMeters == 0.01 && camera.farClipMeters == 50)
+
+            let missing = directory.appending(path: "Missing.usda")
+            try layer.replacingOccurrences(of: "SourceCamera", with: "AnotherCamera").write(to: missing, atomically: true, encoding: .utf8)
+            await #expect(throws: USDZImportError.self) { try await USDLayerReader.mocapSourceCamera(sourceURL: missing) }
+        }
+    }
+
     @Test func retainsCameraPoseAndLensInBinarySkinnedArchive() async throws
     {
         let fixture = try #require(Bundle.module.url(forResource: "posed-skinning", withExtension: "usda", subdirectory: "Fixtures"))
