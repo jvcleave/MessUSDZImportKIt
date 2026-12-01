@@ -122,7 +122,7 @@ hidden was 0.0000153. These comparisons used the experimental bridge to read
 both archives. The shipping bridge also imported the compact archive on its own.
 
 The priority playback consumers are Creator/RealityKit and MessScene.
-BodyMeshProvider can receive its app-level check during its update.
+FabricPerformer can receive its plug-in check during its update.
 
 ## Further reductions if validation remains a bottleneck
 
