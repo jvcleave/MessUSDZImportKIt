@@ -6,7 +6,7 @@ import MessUSDNative
 public enum USDBinaryLayer
 {
     /// Keeps the destination in use until OpenUSD finishes, including when the caller cancels.
-    public static func write(_ layer: String, to destination: URL) async throws
+    public static func writeAsync(_ layer: String, to destination: URL) async throws
     {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation

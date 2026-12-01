@@ -5,7 +5,7 @@ Import local USDZ files as immutable, `Sendable` Swift values for meshes, scene 
 ## Install
 
 Requires Apple Silicon, macOS 15.6+, and Swift 6.2+. OpenUSD is bundled.
-Add the repository by Git revision in Xcode or SwiftPM and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
+Add the package in Xcode or SwiftPM with a minimum version of `1.1.0` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
 
 ## Import
 
@@ -43,7 +43,7 @@ The importer uses `.standard` limits by default. Pass `.maps` for larger assets 
 
 - `USDLayerReader.flattenedText(sourceURL:maximumBytes:)` flattens a local USD layer to USDA bytes. [Source](Sources/MessUSDZImportKit/USDLayerReader.swift)
 - For Creator exports, `USDLayerReader` exposes `playbackKind` for classification, `captureMetadata` for timing, slots, and the audio reference, and `mocapSourceCamera` for the source camera and pixel dimensions. [Reader API](Sources/MessUSDZImportKit/USDLayerReader.swift)
-- `USDBinaryLayer.write(_:to:)` writes authored USDA to a fresh `.usdc` file. Use the async overload from async code. [Source](Sources/MessUSDZImportKit/USDBinaryLayer.swift)
+- `USDBinaryLayer.write(_:to:)` and `writeAsync(_:to:)` write authored USDA to a fresh `.usdc` file. [Source](Sources/MessUSDZImportKit/USDBinaryLayer.swift)
 - `USDZLayerArchive.write(layer:images:workspace:destination:)` packages authored USDA and PNG or JPEG images into USDZ. [Source](Sources/MessUSDZImportKit/USDZLayerArchive.swift)
 
 `USDZMocapSceneFormat` defines the Creator capture format constants. Exporter tests can use the `MessUSDZMocapTestSupport` reference fixture. [Format](Sources/MessUSDZImportKit/USDZMocapSceneFormat.swift) · [Fixture](Tests/MocapTestSupport/TwoDancerFixture.swift)
