@@ -9,11 +9,14 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/relationship.h>
+#include <pxr/usd/usdGeom/camera.h>
+#include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdSkel/animation.h>
 #include <pxr/usd/usdSkel/bakeSkinning.h>
 #include <pxr/usd/usdSkel/cache.h>
+#include <pxr/usd/usdSkel/bindingAPI.h>
 #include <pxr/usd/usdSkel/root.h>
 #include <pxr/usd/usdSkel/skeletonQuery.h>
 #include <tbb/task_arena.h>
@@ -313,6 +316,135 @@ static MUSDMocapStatus checkMocapSampling(const UsdPrim &root) {
     if (sampling.IsEmpty()) return MUSDMocapRequiresReexport;
     return sampling.IsHolding<int>() && sampling.UncheckedGet<int>() == MUSD_MOCAP_SAMPLING_VERSION
         ? MUSDMocapAccepted : MUSDMocapUnsupportedVersion;
+}
+
+static MUSDPlaybackKind playbackKind(const UsdStageRefPtr &stage) {
+    auto root = stage->GetPrimAtPath(SdfPath("/" MUSD_MOCAP_ROOT_NAME));
+    if (root && root.GetTypeName() == TfToken("Xform")) return MUSDCaptureScene;
+    for (const auto &prim : stage->Traverse()) {
+        if (!prim.IsA<UsdSkelSkeleton>()) continue;
+        UsdSkelAnimation animation(UsdSkelBindingAPI(prim).GetInheritedAnimationSource());
+        if (animation && (animation.GetRotationsAttr().GetNumTimeSamples() ||
+                          animation.GetTranslationsAttr().GetNumTimeSamples() ||
+                          animation.GetScalesAttr().GetNumTimeSamples())) return MUSDSkeletalAnimation;
+    }
+    return MUSDStaticModel;
+}
+
+static void projectProperty(const UsdPrim &source, const UsdPrim &dest, const TfToken &name) {
+    const auto attr = source.GetAttribute(name);
+    if (attr && attr.IsAuthored() && !attr.FlattenTo(dest))
+        throw std::runtime_error("Unable to read capture property " + attr.GetPath().GetString());
+}
+
+MUSDResult MUSDReadMocapCamera(const char *filePath, const char *resourcePath, MUSDMocapCamera *output) {
+    try {
+        if (!filePath || !resourcePath || !output) return failure("Invalid source camera arguments.");
+        registerSchemas(resourcePath);
+        TfErrorMark errors;
+        const SdfPath path("/" MUSD_MOCAP_ROOT_NAME "/SourceCamera");
+        UsdStagePopulationMask mask;
+        mask.Add(path);
+        const auto stage = UsdStage::OpenMasked(filePath, mask);
+        if (!stage) return failure("OpenUSD could not open the source camera stage.");
+        const UsdGeomCamera camera(stage->GetPrimAtPath(path));
+        if (!camera) return failure("Missing Camera at /MocapScene/SourceCamera.");
+        const auto time = UsdTimeCode(stage->GetStartTimeCode());
+        const auto unit = UsdGeomGetStageMetersPerUnit(stage);
+        if (UsdGeomGetStageUpAxis(stage) != UsdGeomTokens->y || !std::isfinite(unit) || unit <= 0)
+            return failure("Expected a Y-up Creator camera stage with positive metersPerUnit.");
+        const auto lens = camera.GetCamera(time);
+        const auto clipping = lens.GetClippingRange();
+        const auto horizontal = lens.GetHorizontalAperture(), vertical = lens.GetVerticalAperture();
+        if (lens.GetProjection() != GfCamera::Perspective || lens.GetHorizontalApertureOffset() != 0 ||
+            lens.GetVerticalApertureOffset() != 0 || !(horizontal > 0 && vertical > 0 && lens.GetFocalLength() > 0))
+            return failure("Expected a centered perspective Creator source camera.");
+        GfVec2i resolution;
+        const auto resolutionAttr = camera.GetPrim().GetAttribute(TfToken("mocap:sourceResolution"));
+        if (!resolutionAttr || !resolutionAttr.Get(&resolution, time) || resolution[0] <= 0 || resolution[1] <= 0)
+            return failure("SourceCamera requires a positive mocap:sourceResolution.");
+        MUSDMocapCamera value = {};
+        value.width = resolution[0];
+        value.height = resolution[1];
+        value.verticalFovDegrees = lens.GetFieldOfView(GfCamera::FOVVertical);
+        value.aspectRatio = horizontal / vertical;
+        value.nearMeters = clipping.GetMin() * unit;
+        value.farMeters = clipping.GetMax() * unit;
+        if (!(value.verticalFovDegrees > 0 && value.verticalFovDegrees < 180 && value.aspectRatio > 0 &&
+              std::isfinite(value.aspectRatio) && value.nearMeters > 0 && value.farMeters > value.nearMeters &&
+              std::isfinite(value.farMeters)))
+            return failure("Invalid source camera lens or clipping range.");
+        const auto matrix = camera.ComputeLocalToWorldTransform(time);
+        if (!(std::abs(matrix.GetDeterminant()) > 1e-12)) return failure("Singular source camera transform.");
+        // USD rows become simd columns. Convert only translation into meters.
+        for (int row = 0; row < 4; ++row) for (int column = 0; column < 4; ++column) {
+            const float component = matrix[row][column] * (row == 3 && column < 3 ? unit : 1);
+            if (!std::isfinite(component)) return failure("Nonfinite source camera transform.");
+            value.worldTransform[4 * row + column] = component;
+        }
+        if (!errors.IsClean()) return failure("OpenUSD could not read the source camera.");
+        *output = value;
+        return {};
+    } catch (const std::exception &error) {
+        return failure(error.what());
+    } catch (...) {
+        return failure("OpenUSD source camera read failed.");
+    }
+}
+
+MUSDResult MUSDInspectPlayback(const char *filePath, const char *resourcePath, size_t maximumBytes,
+                               int includeCaptureMetadata, MUSDPlaybackKind *kind) {
+    try {
+        if (!filePath || !resourcePath || !kind || !maximumBytes) return failure("Invalid playback inspection arguments.");
+        registerSchemas(resourcePath);
+        TfErrorMark errors;
+        auto stage = UsdStage::Open(filePath);
+        if (!stage) return failure("OpenUSD could not open the playback stage.");
+        *kind = playbackKind(stage);
+        if (!errors.IsClean()) return failure("OpenUSD could not inspect the playback bindings.");
+        if (!includeCaptureMetadata || *kind != MUSDCaptureScene) return {};
+
+        // Resolve just these properties, including composition offsets and value
+        // blocks. A full stage flatten would expand every performer's joint arrays.
+        auto output = UsdStage::CreateInMemory();
+        for (const auto &name : {"startTimeCode", "endTimeCode", "timeCodesPerSecond"}) {
+            TfToken key(name);
+            VtValue value;
+            if (stage->HasAuthoredMetadata(key) && stage->GetMetadata(key, &value))
+                output->SetMetadata(key, value);
+        }
+        auto root = stage->GetPrimAtPath(SdfPath("/" MUSD_MOCAP_ROOT_NAME));
+        auto destRoot = output->DefinePrim(root.GetPath(), root.GetTypeName());
+        const TfToken key(MUSD_MOCAP_VERSION_KEY);
+        const auto version = root.GetCustomDataByKey(key);
+        if (!version.IsEmpty()) destRoot.SetCustomDataByKey(key, version);
+        const std::string prefix = version.IsHolding<int>() && version.UncheckedGet<int>() == 1 ? "comotion:" : "mocap:";
+        for (const auto &child : root.GetChildren()) {
+            if (isMocapSlot(child, root)) {
+                auto dest = output->DefinePrim(child.GetPath(), child.GetTypeName());
+                for (const auto &name : {"bodySlot", "confidence", "hasDetection"})
+                    projectProperty(child, dest, TfToken(prefix + name));
+                projectProperty(child, dest, TfToken("mocap:trackID"));
+            } else if (child.GetName() == TfToken("SourceAudio") && child.GetTypeName() == TfToken("SpatialAudio")) {
+                auto dest = output->DefinePrim(child.GetPath(), child.GetTypeName());
+                projectProperty(child, dest, TfToken("filePath"));
+            }
+        }
+        std::string text;
+        if (!output->GetRootLayer()->ExportToString(&text) || !errors.IsClean())
+            return failure("OpenUSD could not read capture metadata.");
+        if (text.size() > maximumBytes) return failure("Capture metadata exceeds the import capacity.");
+        MUSDResult result = {};
+        result.data = static_cast<uint8_t *>(malloc(text.size()));
+        if (!result.data) return failure("Unable to allocate capture metadata.");
+        memcpy(result.data, text.data(), text.size());
+        result.size = text.size();
+        return result;
+    } catch (const std::exception &error) {
+        return failure(error.what());
+    } catch (...) {
+        return failure("The native playback inspection failed.");
+    }
 }
 
 static MUSDResult prepare(const char *filePath, const char *resourcePath, const char *geometryPath,
