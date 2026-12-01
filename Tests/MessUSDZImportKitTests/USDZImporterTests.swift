@@ -1,5 +1,6 @@
 import Foundation
 @testable import MessUSDZImportKit
+import MessUSDZMocapTestSupport
 import simd
 import Testing
 
@@ -33,6 +34,13 @@ private actor FixtureFiles: USDZFileAccess
 
 struct USDZImporterTests
 {
+    @Test func readsTwoDancerReferenceArchive() async throws
+    {
+        let archive = try await TwoDancerFixture.referenceArchive()
+        let playback = try await TwoDancerFixture.sampledPlayback(of: archive)
+        #expect(playback == TwoDancerFixture.expected)
+    }
+
     @Test func stagePrimBudgetCountsOpenAncestorsAndAcceptsExactLimit() async throws
     {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZPrimBudget-" + UUID().uuidString)
@@ -83,6 +91,7 @@ struct USDZImporterTests
             def SkelRoot "Mesh_01"
             {
                 custom int \(namespace):bodySlot = 1
+                \(compact ? "custom uint64 mocap:trackID = None" : "")
                 custom bool \(namespace):hasDetection.timeSamples = { 0: false, 2: true, 23: false }
                 custom float \(namespace):confidence.timeSamples = { 0: None, 2: 0.9, 23: None }
                 token visibility.timeSamples = { 0: "invisible", 2: "inherited", 23: "invisible" }
@@ -139,6 +148,7 @@ struct USDZImporterTests
             let result = try await importer.importFile(url, includeSkeletalAnimation: true)
             let rig = try #require(result.skeletalRigs["/MocapScene/Mesh_01/Rig"])
             let visibility = try #require(rig.visibility)
+            #expect(visibility.trackID == nil)
             let clock = try #require(USDZMocapFrameClock(rigs: result.skeletalRigs.values))
             // Frame 2 makes the slot visible and moves its root. A render tick
             // between capture frames must sample both from the same side of the cut.

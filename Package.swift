@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS("15.6")],
     products: [
         .library(name: "MessUSDZImportKit", targets: ["MessUSDZImportKit"]),
+        .library(name: "MessUSDZMocapTestSupport", targets: ["MessUSDZMocapTestSupport"]),
         .executable(name: "usdz-inspect", targets: ["USDZInspect"]),
     ],
     dependencies: [
@@ -20,6 +21,7 @@ let package = Package(
             resources: [.copy("Resources/USDResources"), .copy("Resources/ThirdPartyNotices")]
         ),
         .executableTarget(name: "USDZInspect", dependencies: ["MessUSDZImportKit"]),
-        .testTarget(name: "MessUSDZImportKitTests", dependencies: ["MessUSDZImportKit", .product(name: "ZIPFoundation", package: "ZIPFoundation")], resources: [.copy("Fixtures")]),
+        .target(name: "MessUSDZMocapTestSupport", dependencies: ["MessUSDZImportKit"], path: "Tests/MocapTestSupport", resources: [.copy("two-dancers.usda")]),
+        .testTarget(name: "MessUSDZImportKitTests", dependencies: ["MessUSDZImportKit", "MessUSDZMocapTestSupport", .product(name: "ZIPFoundation", package: "ZIPFoundation")], resources: [.copy("Fixtures")]),
     ]
 )

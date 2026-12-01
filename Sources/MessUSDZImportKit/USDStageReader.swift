@@ -274,6 +274,7 @@ actor USDStageReader
         var displayNames: [String: String] = [:]
         var defaultPrimPath: String?
         var isCreatorMocapScene = false
+        var mocapTrackIDs: [String: UInt64] = [:]
         var mocapSamples: [String: [USDZRigVisibility.Sample]] = [:]
         var meshAttributions: [String: [String]] = [:]
         var primCount = 0
@@ -348,6 +349,7 @@ actor USDStageReader
                 guard primCount < limits.maximumStagePrims else { throw USDZImportError.capacityExceeded }
                 primCount += 1
             }
+            let isMocapSlot = isCreatorMocapScene && type == "SkelRoot" && USDZMocapSceneFormat.isSlotPath(path)
             var properties: [String: Value] = [:]
             while let token = try lexer.next(skipNewlines: true)
             {
@@ -371,7 +373,7 @@ actor USDStageReader
                     var opening = try lexer.next(skipNewlines: true)
                     if case let .group(40, metadata)? = opening
                     {
-                        if childType == "Xform", childPath == defaultPrimPath, childPath == "/MocapScene"
+                        if childType == "Xform", childPath == defaultPrimPath, childPath == USDZMocapSceneFormat.rootPath
                         {
                             isCreatorMocapScene = try Self.hasSupportedMocapSceneVersion(metadata)
                         }
@@ -416,9 +418,7 @@ actor USDStageReader
                         else { throw USDZImportError.unsupportedContent(path) }
                         if case .symbol(123) = next
                         {
-                            if isCreatorMocapScene, type == "SkelRoot", name == "visibility.timeSamples",
-                               let separator = path.lastIndex(of: "/"), path[..<separator] == "/MocapScene",
-                               path[path.index(after: separator)...].hasPrefix("Mesh_")
+                            if isMocapSlot, name == "visibility.timeSamples"
                             {
                                 mocapSamples[path] = try Self.readMocapVisibility(&lexer, path: path)
                             }
@@ -435,6 +435,18 @@ actor USDStageReader
                         }
                         else
                         {
+                            if isMocapSlot, name == USDZMocapSceneFormat.trackIDAttribute
+                            {
+                                // Preserve the full uint64 before numeric properties are converted to Double.
+                                switch next
+                                {
+                                case .word("None"): break
+                                case let .word(rawID):
+                                    guard let id = UInt64(rawID) else { throw USDZImportError.unsupportedContent(path + "." + name) }
+                                    mocapTrackIDs[path] = id
+                                default: throw USDZImportError.unsupportedContent(path + "." + name)
+                                }
+                            }
                             properties[name] = try value(next)
                             if case let .group(91, bytes) = next, regionIDs[path] != nil, name == "indices"
                             { regionIndices[path] = bytes }
@@ -489,9 +501,11 @@ actor USDStageReader
         let rate = try Self.number(stage["timeCodesPerSecond"], defaultValue: 24)
         let start = try Self.number(stage["startTimeCode"], defaultValue: 0)
         guard unit > 0, rate > 0 else { throw USDZImportError.invalidSourceMetadata }
-        let mocapVisibility = mocapSamples.mapValues
-        { samples in
-            USDZRigVisibility(samples: samples.map { .init(time: ($0.time - start) / rate, isVisible: $0.isVisible) })
+        var mocapVisibility: [String: USDZRigVisibility] = [:]
+        for (path, samples) in mocapSamples
+        {
+            mocapVisibility[path] = USDZRigVisibility(trackID: mocapTrackIDs[path], samples: samples.map
+            { .init(time: ($0.time - start) / rate, isVisible: $0.isVisible) })
         }
         guard mocapVisibility.values.allSatisfy(\.isValid) else { throw USDZImportError.invalidSourceMetadata }
         let axis: USDZSourceUpAxis
@@ -951,11 +965,11 @@ actor USDStageReader
         while let token = try custom.next(skipNewlines: true)
         {
             if case .symbol(123) = token { try skipDictionary(&custom) }
-            guard case .word("mocapSceneVersion") = token else { continue }
+            guard case let .word(key) = token, key == USDZMocapSceneFormat.sceneVersionKey else { continue }
             guard case .symbol(61)? = try custom.next(skipNewlines: true),
                   case let .word(version)? = try custom.next(skipNewlines: true)
             else { return false }
-            return version == "1" || version == "2"
+            return version == "1" || version == String(USDZMocapSceneFormat.sceneVersion)
         }
         return false
     }
