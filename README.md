@@ -42,8 +42,8 @@ The importer uses `.standard` limits by default. Pass `.maps` for larger assets 
 ## Layer tools
 
 - `USDLayerReader.flattenedText(sourceURL:maximumBytes:)` flattens a local USD layer to USDA bytes. [Source](Sources/MessUSDZImportKit/USDLayerReader.swift)
-- For Creator exports, `USDLayerReader` exposes `playbackKind` for classification, `captureMetadata` for timing, slots, and audio references, and `mocapSourceCamera` for the source camera and pixel dimensions. [Reader API](Sources/MessUSDZImportKit/USDLayerReader.swift)
-- `USDBinaryLayer.write(_:to:)` writes authored USDA as USDC and offers an async overload. [Source](Sources/MessUSDZImportKit/USDBinaryLayer.swift)
+- For Creator exports, `USDLayerReader` exposes `playbackKind` for classification, `captureMetadata` for timing, slots, and the audio reference, and `mocapSourceCamera` for the source camera and pixel dimensions. [Reader API](Sources/MessUSDZImportKit/USDLayerReader.swift)
+- `USDBinaryLayer.write(_:to:)` writes authored USDA to a fresh `.usdc` file. Use the async overload from async code. [Source](Sources/MessUSDZImportKit/USDBinaryLayer.swift)
 - `USDZLayerArchive.write(layer:images:workspace:destination:)` packages authored USDA and PNG or JPEG images into USDZ. [Source](Sources/MessUSDZImportKit/USDZLayerArchive.swift)
 
 `USDZMocapSceneFormat` defines the Creator capture format constants. Exporter tests can use the `MessUSDZMocapTestSupport` reference fixture. [Format](Sources/MessUSDZImportKit/USDZMocapSceneFormat.swift) · [Fixture](Tests/MocapTestSupport/TwoDancerFixture.swift)
