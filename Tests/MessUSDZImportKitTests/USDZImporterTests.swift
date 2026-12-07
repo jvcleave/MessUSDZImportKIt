@@ -4,7 +4,7 @@ import MessUSDZMocapTestSupport
 import simd
 import Testing
 
-private actor FixtureFiles: USDZFileAccess
+actor FixtureFiles: USDZFileAccess
 {
     private let replacementData: Data?
     private(set) var lastDirectory: URL?

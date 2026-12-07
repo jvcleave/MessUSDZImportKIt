@@ -2,6 +2,7 @@ import Accelerate
 import CoreGraphics
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 import ZIPFoundation
 
 /// Decodes archive members without color conversion or premultiplication. The
@@ -36,9 +37,18 @@ enum USDImageDecoder
         guard width <= limits.maximumTextureDimension, height <= limits.maximumTextureDimension,
               width <= Int.max / height / 4, width * height * 4 <= remainingBytes
         else { throw USDZImportError.capacityExceeded }
+        let isPNG = (CGImageSourceGetType(source) as String?) == UTType.png.identifier
+        if isPNG, properties[kCGImagePropertyDepth] as? Int == 16
+        {
+            let image = try USDPNG16Decoder.makeImage(source, width: width, height: height, path: path)
+            let colorSpace = pngColorSpace(properties, image: image, fallback: .raw)
+            let rgba = try USDPNG16Decoder.rgba8(image, path: path)
+            return USDZImage(width: width, height: height, rgba8Data: rgba, colorSpace: colorSpace, encodedData: encoded)
+        }
+
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: true] as CFDictionary),
-              image.bitsPerComponent == 8, let provider = image.dataProvider,
-              let sourceData = provider.data
+              image.width == width, image.height == height,
+              image.bitsPerComponent == 8, let sourceData = image.dataProvider?.data
         else { throw USDZImportError.invalidTexture(path) }
         let bytesPerPixel = image.bitsPerPixel / 8
         let rgb = image.colorSpace?.model == .rgb
@@ -46,8 +56,11 @@ enum USDImageDecoder
         guard (rgb && (bytesPerPixel == 3 || bytesPerPixel == 4))
             || (gray && (bytesPerPixel == 1 || bytesPerPixel == 2))
         else { throw USDZImportError.invalidTexture(path) }
+        let fallback: USDZImageColorSpace = rgb ? .sRGB : .raw
+        let colorSpace = isPNG ? pngColorSpace(properties, image: image, fallback: fallback) : fallback
         let bytes = sourceData as Data
-        guard bytes.count >= image.bytesPerRow * height
+        guard image.bytesPerRow >= width * bytesPerPixel, image.bytesPerRow <= Int.max / height,
+              bytes.count >= image.bytesPerRow * height
         else { throw USDZImportError.invalidTexture(path) }
         var rgba = Data(count: width * height * 4)
         if rgb, bytesPerPixel == 3
@@ -63,7 +76,7 @@ enum USDImageDecoder
                 }
             }
             try Task.checkCancellation()
-            return USDZImage(width: width, height: height, rgba8Data: rgba, colorSpace: .sRGB, encodedData: encoded)
+            return USDZImage(width: width, height: height, rgba8Data: rgba, colorSpace: colorSpace, encodedData: encoded)
         }
         let alphaInfo = image.alphaInfo
         let firstAlpha = alphaInfo == .first || alphaInfo == .premultipliedFirst || alphaInfo == .noneSkipFirst
@@ -87,7 +100,7 @@ enum USDImageDecoder
                 }
             }
             try Task.checkCancellation()
-            return USDZImage(width: width, height: height, rgba8Data: rgba, colorSpace: .sRGB, encodedData: encoded)
+            return USDZImage(width: width, height: height, rgba8Data: rgba, colorSpace: colorSpace, encodedData: encoded)
         }
         try bytes.withUnsafeBytes
         { (input: UnsafeRawBufferPointer) in
@@ -116,6 +129,24 @@ enum USDImageDecoder
                 }
             }
         }
-        return USDZImage(width: width, height: height, rgba8Data: rgba, colorSpace: rgb ? .sRGB : .raw, encodedData: encoded)
+        return USDZImage(width: width, height: height, rgba8Data: rgba, colorSpace: colorSpace, encodedData: encoded)
+    }
+
+    private static func pngColorSpace(
+        _ properties: [CFString: Any], image: CGImage, fallback: USDZImageColorSpace
+    ) -> USDZImageColorSpace
+    {
+        let png = properties[kCGImagePropertyPNGDictionary] as? [CFString: Any]
+        if png?[kCGImagePropertyPNGsRGBIntent] != nil { return .sRGB }
+
+        // ImageIO also assigns sRGB to untagged RGB PNGs. Require metadata
+        // before using the decoded color space as evidence of the source profile.
+        let hasProfile = properties[kCGImagePropertyProfileName] != nil
+        if hasProfile, image.colorSpace?.model == .rgb
+        { return image.colorSpace?.name == CGColorSpace.sRGB ? .sRGB : .raw }
+
+        if let gamma = png?[kCGImagePropertyPNGGamma] as? Double
+        { return gamma == 0.45455 ? .sRGB : .raw }
+        return hasProfile ? .raw : fallback
     }
 }

@@ -160,6 +160,7 @@ public struct USDZImage: Sendable
     public let width: Int
     public let height: Int
     public let rgba8Data: Data
+    /// Source interpretation for texture bindings that specify `auto`.
     public let colorSpace: USDZImageColorSpace
     /// Original archive image bytes for lossless host persistence.
     public let encodedData: Data
