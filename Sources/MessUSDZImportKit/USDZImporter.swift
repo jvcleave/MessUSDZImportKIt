@@ -238,6 +238,7 @@ public actor USDZImporter
                         { regionIssues.append(.init(sourcePath: meshPath, reason: .unmatchedTopology)) }
                     }
                     parts.append(USDZMeshPart(
+                        vertexCorrespondence: part.vertexCorrespondence,
                         name: part.name,
                         displayName: displayName,
                         materialPath: materialPath,

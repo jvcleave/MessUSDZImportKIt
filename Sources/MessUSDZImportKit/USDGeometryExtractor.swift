@@ -239,11 +239,13 @@ actor USDGeometryExtractor
                                 {
                                     let indices = try Self.readIndices(submesh, maximumCount: limits.maximumIndicesPerPart)
                                     let geometry: USDZMesh
+                                    let correspondence: USDZMeshPart.VertexCorrespondence
                                     if let normals
                                     {
                                         guard let value = USDZMesh(positions: normalizedPositions, normals: normals, triangleIndices: indices, textureCoordinates: coordinates, colors: colors)
                                         else { throw USDZImportError.invalidGeometry(submesh.name) }
                                         geometry = value
+                                        correspondence = .nativeOrder
                                     }
                                     else
                                     {
@@ -257,8 +259,9 @@ actor USDGeometryExtractor
                                             name: submesh.name
                                         )
                                         generatedVertexCount += geometry.vertexCount
+                                        correspondence = .remapped(indices)
                                     }
-                                    let byteCount = geometry.byteCount + (animated?.skin.byteCount ?? 0)
+                                    let byteCount = geometry.byteCount + (animated?.skin.byteCount ?? 0) + (normals == nil ? indices.count * MemoryLayout<UInt32>.stride : 0)
                                     guard byteCount <= limits.maximumDecodedBytes - geometryByteCount
                                     else { throw USDZImportError.capacityExceeded }
                                     var partMinimum = SIMD3<Float>(repeating: .infinity)
@@ -292,6 +295,7 @@ actor USDGeometryExtractor
                                         try Task.checkCancellation()
                                     }
                                     parts.append(USDNativeMeshPart(
+                                        vertexCorrespondence: correspondence,
                                         name: submesh.name,
                                         materialName: submesh.material?.name,
                                         geometry: geometry,

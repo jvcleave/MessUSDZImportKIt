@@ -48,6 +48,14 @@ public struct USDZMesh: Sendable
 
 public struct USDZMeshPart: Sendable
 {
+    /// Original vertex ordinals within this mesh node's native vertex table.
+    public enum VertexCorrespondence: Sendable
+    {
+        case nativeOrder
+        case remapped([UInt32])
+    }
+
+    public let vertexCorrespondence: VertexCorrespondence
     /// The native part name used in source diagnostics.
     public let name: String
     /// The USD mesh label, with an ordinal when several parts share that mesh.
@@ -125,7 +133,14 @@ public struct USDZMeshPart: Sendable
         }
         else { selectedSkin = nil }
         try Task.checkCancellation()
+        let correspondence: VertexCorrespondence
+        switch vertexCorrespondence
+        {
+            case .nativeOrder: correspondence = .remapped(sourceVertices.map(UInt32.init))
+            case let .remapped(ordinal): correspondence = .remapped(sourceVertices.map { ordinal[$0] })
+        }
         return Self(
+            vertexCorrespondence: correspondence,
             name: name,
             displayName: displayName,
             materialPath: materialPath,
@@ -287,6 +302,7 @@ public protocol USDZFileAccess: Sendable
 
 struct USDNativeMeshPart: Sendable
 {
+    let vertexCorrespondence: USDZMeshPart.VertexCorrespondence
     let name: String
     let materialName: String?
     let geometry: USDZMesh

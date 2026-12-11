@@ -56,7 +56,8 @@ struct USDZImporterTests
             #expect(layer.contains("timeCodesPerSecond = 4"))
             #expect(!layer.contains("SkelAnimation"))
             #expect(!layer.contains("def Mesh"))
-            await #expect(throws: USDZImportError.self) {
+            await #expect(throws: USDZImportError.self)
+            {
                 try await USDLayerReader.captureMetadata(sourceURL: url, maximumBytes: bytes.count - 1)
             }
         }
@@ -259,6 +260,35 @@ struct USDZImporterTests
         let map = try #require(stage.jointMaps["/Human/Rig"])
         #expect(map.version == 1)
         #expect(map.sourceIndices == [-1, 0, 16])
+    }
+
+    @Test func compactMaterialSelectionRetainsNativeVertexOrdinals() throws
+    {
+        let geometry = try #require(USDZMesh(
+            positions: [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(1, 1, 0)],
+            normals: Array(repeating: SIMD3(0, 0, 1), count: 4),
+            triangleIndices: [0, 1, 2, 1, 3, 2],
+            textureCoordinates: nil
+        ))
+        let part = USDZMeshPart(
+            vertexCorrespondence: .remapped([8, 2, 3, 5]),
+            name: "Panel",
+            displayName: "Panel",
+            materialPath: nil,
+            isDoubleSided: false,
+            geometry: geometry,
+            skin: nil,
+            regions: []
+        )
+        let material = try part.selectingTriangles([1], displayName: "Right")
+        guard case let .remapped(ids) = material.vertexCorrespondence
+        else
+        {
+            Issue.record("Expected the compact material selection to carry source ordinals")
+            return
+        }
+        #expect(ids == [2, 5, 3])
+        #expect(material.geometry.positions == [geometry.positions[1], geometry.positions[3], geometry.positions[2]])
     }
 
     @Test func generatesFlatNormalsForSmallOpposingFacesAndPreservesCornerAttributes() throws
@@ -632,7 +662,8 @@ struct USDZImporterTests
             }
         }
         """
-        try await FixtureFiles().withTemporaryDirectory { directory in
+        try await FixtureFiles().withTemporaryDirectory
+        { directory in
             let url = directory.appending(path: "Camera.usdz")
             try USDZLayerArchive.write(layer: layer, images: [], workspace: directory, destination: url)
             let (camera, resolution) = try await USDLayerReader.mocapSourceCamera(sourceURL: url)
