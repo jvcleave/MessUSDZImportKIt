@@ -5,7 +5,7 @@ Import local USDZ files as immutable, `Sendable` Swift values for meshes, scene 
 ## Install
 
 Requires Apple Silicon, macOS 15.6+, and Swift 6.2+. OpenUSD is bundled.
-Add the package in Xcode or SwiftPM with a minimum version of `1.1.0` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
+Add the package in Xcode or SwiftPM with a minimum version of `1.2.0` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
 
 ## Import
 
