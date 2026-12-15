@@ -174,8 +174,20 @@ actor USDGeometryExtractor
                                 {
                                     guard original.vertexCount <= limits.maximumVerticesPerMesh else { throw USDZImportError.capacityExceeded }
                                     let positions = try Self.readVectors(mesh: original, name: MDLVertexAttributePosition).map { $0 * unitScale }
-                                    let normals = try Self.readVectors(mesh: original, name: MDLVertexAttributeNormal)
-                                    if let pose = try skeletalReader?.readReferencePose(original, positions: positions, normals: normals, remainingBytes: limits.maximumDecodedBytes - geometryByteCount)
+                                    // Model I/O hides normals when it attaches a blend component.
+                                    // For this profile the bridge strips the binding on the private
+                                    // mesh without posing it. Verify the bind order before pairing.
+                                    let normals: [SIMD3<Float>]
+                                    if plan.blendShapes != nil
+                                    {
+                                        guard frozenMesh.vertexCount == original.vertexCount,
+                                              try Self.readVectors(mesh: frozenMesh, name: MDLVertexAttributePosition) == positions
+                                        else { throw USDZImportError.invalidGeometry(meshPath) }
+                                        normals = try Self.readVectors(mesh: frozenMesh, name: MDLVertexAttributeNormal)
+                                    }
+                                    else { normals = try Self.readVectors(mesh: original, name: MDLVertexAttributeNormal) }
+                                    guard normals.count == positions.count else { throw USDZImportError.invalidGeometry(meshPath) }
+                                    if let pose = try skeletalReader?.readReferencePose(original, positions: positions, normals: normals, remainingBytes: limits.maximumDecodedBytes - geometryByteCount, blendShapes: plan.blendShapes)
                                     {
                                         mesh = original
                                         animated = pose
@@ -188,6 +200,9 @@ actor USDGeometryExtractor
                                     issues.append(USDZImportIssue(stage: .geometry, sourcePath: meshPath, disposition: .sceneContentSkipped, reason: reason))
                                 }
                             }
+                            // The native static baker excludes blend shapes. Never
+                            // fall back to a raw bind mesh if preparation failed.
+                            if plan.blendShapes != nil, animated == nil { throw USDZImportError.unsupportedContent("missing blend shape binding") }
                             guard mesh.vertexCount <= limits.maximumVerticesPerMesh else { throw USDZImportError.capacityExceeded }
                             guard mesh.vertexCount >= 3,
                                   let submeshes = mesh.submeshes as? [MDLSubmesh], submeshes.isEmpty == false

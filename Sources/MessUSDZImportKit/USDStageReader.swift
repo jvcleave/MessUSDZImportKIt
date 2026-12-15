@@ -44,6 +44,7 @@ struct USDMeshDescription: Sendable
     let materialPaths: [String]
     let skipReason: USDZImportError?
     let bindingIssue: USDZImportError?
+    let blendShapes: USDZBlendShapeTrack?
 }
 
 struct USDStageDescription: Sendable
@@ -261,7 +262,8 @@ actor USDStageReader
         limits: USDZImportLimits,
         includeMappedSkeletons: Bool = false,
         includeCameras: Bool = false,
-        requiresCompactMocapScenes: Bool = false
+        requiresCompactMocapScenes: Bool = false,
+        includeSkeletalAnimation: Bool = false
     ) async throws -> USDStageDescription
     {
         let (data, bakedPaths) = try await USDLayerReader.prepare(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, requiresCompactMocapScenes: requiresCompactMocapScenes)
@@ -277,6 +279,10 @@ actor USDStageReader
         var mocapTrackIDs: [String: UInt64] = [:]
         var mocapSamples: [String: [USDZRigVisibility.Sample]] = [:]
         var meshAttributions: [String: [String]] = [:]
+        let readsShapes = includeSkeletalAnimation || includeMappedSkeletons
+        var arrays = [String: [String: ArraySlice<UInt8>]]()
+        var samples = [(time: Double, active: [(Int, Float)], width: Int)]()
+        var shapeBudget = limits.maximumDecodedBytes
         var primCount = 0
         var regionHeaders: [String: [String: Token]] = [:]
         var regionIDs: [String: String] = [:]
@@ -418,7 +424,35 @@ actor USDStageReader
                         else { throw USDZImportError.unsupportedContent(path) }
                         if case .symbol(123) = next
                         {
-                            if isMocapSlot, name == "visibility.timeSamples"
+                            if readsShapes, path == "/Human/Rig/Motion", name == "blendShapeWeights.timeSamples"
+                            {
+                                while let entry = try lexer.next(skipNewlines: true)
+                                {
+                                    if case .symbol(125) = entry { break }
+                                    if case .symbol(44) = entry { continue }
+                                    try Task.checkCancellation()
+                                    guard case let .word(token) = entry, token.last == ":",
+                                          let time = Double(token.dropLast()), time.isFinite, time > (samples.last?.time ?? -1),
+                                          case let .group(91, bytes)? = try lexer.next(skipNewlines: true)
+                                    else { throw USDZImportError.unsupportedContent("blend shape times") }
+                                    var list = Lexer(bytes: Array(bytes.dropFirst().dropLast()))
+                                    var active = [(Int, Float)]()
+                                    var width = 0
+                                    while let value = try list.next(skipNewlines: true)
+                                    {
+                                        if case .symbol(44) = value { continue }
+                                        guard case let .word(number) = value, let weight = Float(number),
+                                              (0 ... 1).contains(weight), weight == 0 || active.count < 3
+                                        else { throw USDZImportError.unsupportedContent("blend shape weights") }
+                                        guard width < USDSkeletalGeometryReader.maximumSamples else { throw USDZImportError.capacityExceeded }
+                                        if weight > 0 { active.append((width, weight)) }
+                                        width += 1
+                                    }
+                                    guard samples.count < USDSkeletalGeometryReader.maximumSamples else { throw USDZImportError.capacityExceeded }
+                                    samples.append((time, active, width))
+                                }
+                            }
+                            else if isMocapSlot, name == "visibility.timeSamples"
                             {
                                 mocapSamples[path] = try Self.readMocapVisibility(&lexer, path: path)
                             }
@@ -447,6 +481,9 @@ actor USDStageReader
                                 default: throw USDZImportError.unsupportedContent(path + "." + name)
                                 }
                             }
+                            if readsShapes, case let .group(91, bytes) = next,
+                               type == "BlendShape" || ["blendShapes", "skel:blendShapes", "skel:blendShapeTargets"].contains(name)
+                            { arrays[path, default: [:]][name] = bytes }
                             properties[name] = try value(next)
                             if case let .group(91, bytes) = next, regionIDs[path] != nil, name == "indices"
                             { regionIndices[path] = bytes }
@@ -786,6 +823,7 @@ actor USDStageReader
             if prim.type != "Mesh" { continue }
             var skipReason: USDZImportError?
             var doubleSided = false
+            var blendShapes: USDZBlendShapeTrack?
             do
             {
                 doubleSided = try Self.number(prim.properties["doubleSided"], defaultValue: 0) != 0
@@ -793,12 +831,21 @@ actor USDStageReader
                 { throw USDZImportError.unsupportedContent("subdivision surface") }
                 if (Self.text(prim.properties["orientation"]) ?? "rightHanded") != "rightHanded"
                 { throw USDZImportError.unsupportedContent("left-handed mesh orientation") }
+                if readsShapes, prim.properties["skel:blendShapeTargets"] != nil
+                {
+                    guard axis == .y, unit == 1, start == 0, !bakedPaths.contains(prim.path)
+                    else { throw USDZImportError.unsupportedContent("blend shape basis") }
+                    let track = try Self.blendTrack(mesh: prim, prims: prims, arrays: arrays, samples: samples, rate: rate, maximumBytes: shapeBudget)
+                    guard track.byteCount <= shapeBudget else { throw USDZImportError.capacityExceeded }
+                    shapeBudget -= track.byteCount
+                    blendShapes = track
+                }
                 var path = prim.path
                 while path.isEmpty == false
                 {
                     if let ancestor = prims[path], ancestor.properties.keys.contains(where: { $0.hasPrefix("primvars:skel:") || $0.hasPrefix("skel:") })
                     {
-                        if bakedPaths.contains(prim.path) == false
+                        if bakedPaths.contains(prim.path) == false, blendShapes == nil
                         { throw USDZImportError.unsupportedContent("skeletal skinning could not be baked at the source start time") }
                         break
                     }
@@ -813,7 +860,7 @@ actor USDStageReader
                 skipReason = reason
                 issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .meshSkipped, reason: reason))
             }
-            if skipReason == nil, bakedPaths.contains(prim.path)
+            if skipReason == nil, bakedPaths.contains(prim.path) || blendShapes != nil
             {
                 issues.append(USDZImportIssue(stage: .stage, sourcePath: prim.path, disposition: .sceneContentSkipped, reason: .unsupportedContent(USDStageDescription.bakedSkinIssue)))
                 var currentPath = prim.path
@@ -875,7 +922,8 @@ actor USDStageReader
                 isDoubleSided: doubleSided,
                 materialPaths: materialPaths.sorted(),
                 skipReason: skipReason,
-                bindingIssue: bindingIssue
+                bindingIssue: bindingIssue,
+                blendShapes: blendShapes
             )
         }
         var meshRegions: [String: USDMeshRegionPlan] = [:]
@@ -956,6 +1004,114 @@ actor USDStageReader
             license: Self.text(provenance["copyright"]),
             exportMetadataJSON: exportMetadata
         )
+    }
+
+    /// Creator can mix two anchors and a sparse residual. A panel may omit
+    /// channels belonging only to another garment on the same rig.
+    private static func blendTrack(
+        mesh: Prim,
+        prims: [String: Prim],
+        arrays: [String: [String: ArraySlice<UInt8>]],
+        samples: [(time: Double, active: [(Int, Float)], width: Int)],
+        rate: Double,
+        maximumBytes: Int
+    ) throws -> USDZBlendShapeTrack
+    {
+        let unsupported = USDZImportError.unsupportedContent("unsupported sparse blend shapes on " + mesh.path)
+        let rig = "/Human/Rig"
+        let motion = rig + "/Motion"
+        guard case .path(rig)? = mesh.properties["skel:skeleton"],
+              case .path(motion)? = prims[rig]?.properties["skel:animationSource"],
+              prims[motion]?.type == "SkelAnimation", samples.first?.time == 0
+        else { throw unsupported }
+        func array(_ path: String, _ key: String) throws -> Lexer
+        {
+            guard let bytes = arrays[path]?[key] else { throw unsupported }
+            return Lexer(bytes: Array(bytes.dropFirst().dropLast()))
+        }
+        func names(_ path: String, _ key: String) throws -> [String]
+        {
+            var list = try array(path, key)
+            var result = [String]()
+            while let token = try list.next(skipNewlines: true)
+            {
+                if case .symbol(44) = token { continue }
+                switch token
+                {
+                    case let .text(name) where key != "skel:blendShapeTargets": result.append(name)
+                    case let .path(name) where key == "skel:blendShapeTargets": result.append(name)
+                    default: throw unsupported
+                }
+                guard result.count <= USDSkeletalGeometryReader.maximumSamples else { throw USDZImportError.capacityExceeded }
+            }
+            guard !result.isEmpty, Set(result).count == result.count else { throw unsupported }
+            return result
+        }
+        let channels = try names(motion, "blendShapes")
+        let local = try names(mesh.path, "skel:blendShapes")
+        let paths = try names(mesh.path, "skel:blendShapeTargets")
+        guard local.count == paths.count, Set(local).isSubset(of: Set(channels)),
+              samples.allSatisfy({ $0.width == channels.count }) else { throw unsupported }
+
+        var minimumVertexCount = 0
+        var ranges = [String: Range<Int>]()
+        var data = Data()
+        func next(_ lexer: inout Lexer) throws -> Token?
+        {
+            let token = try lexer.next(skipNewlines: true)
+            if case .symbol(44)? = token { return try lexer.next(skipNewlines: true) }
+            return token
+        }
+        func vector(_ lexer: inout Lexer, _ w: Float) throws -> SIMD4<Float>
+        {
+            guard case let .group(40, bytes)? = try next(&lexer) else { throw unsupported }
+            let values = bytes.dropFirst().dropLast().split(separator: 44, maxSplits: 2, omittingEmptySubsequences: false)
+            guard values.count == 3 else { throw unsupported }
+            var result = SIMD4<Float>(0, 0, 0, w)
+            for axis in 0 ..< 3
+            {
+                var field = values[axis]
+                while let byte = field.first, byte == 32 || byte == 9 || byte == 10 || byte == 13 { field = field.dropFirst() }
+                while let byte = field.last, byte == 32 || byte == 9 || byte == 10 || byte == 13 { field = field.dropLast() }
+                guard let value = Float(String(decoding: field, as: UTF8.self)), value.isFinite else { throw unsupported }
+                result[axis] = value
+            }
+            return result
+        }
+        for (channel, path) in zip(local, paths)
+        {
+            guard path == mesh.path + "/" + channel, prims[path]?.type == "BlendShape",
+                  prims[path]?.properties.keys.contains(where: { $0.hasPrefix("inbetweens:") || $0.hasSuffix(".timeSamples") }) == false
+            else { throw unsupported }
+            var indices = try array(path, "pointIndices")
+            var positions = try array(path, "offsets")
+            var normals = try array(path, "normalOffsets")
+            let start = data.count / 32
+            while let entry = try next(&indices)
+            {
+                if data.count.isMultiple(of: 16384) { try Task.checkCancellation() }
+                guard case let .word(raw) = entry, let index = Int(raw), (0 ..< 2000000).contains(index) else { throw unsupported }
+                guard data.count <= min(maximumBytes, 128 * 1024 * 1024) - 32 else { throw USDZImportError.capacityExceeded }
+                minimumVertexCount = max(minimumVertexCount, index + 1)
+                let p = try vector(&positions, Float(index))
+                let n = try vector(&normals, 0)
+                withUnsafeBytes(of: p) { data.append(contentsOf: $0) }
+                withUnsafeBytes(of: n) { data.append(contentsOf: $0) }
+            }
+            guard data.count / 32 > start, try next(&positions) == nil, try next(&normals) == nil else { throw unsupported }
+            ranges[channel] = start ..< (data.count / 32)
+        }
+        let keys = samples.map
+        { sample -> USDZBlendShapeTrack.Key in
+            var targets = [USDZBlendShapeTrack.Target]()
+            for (index, weight) in sample.active
+            {
+                guard let range = ranges[channels[index]] else { continue }
+                targets.append(.init(start: range.lowerBound, count: range.count, weight: weight))
+            }
+            return .init(time: sample.time / rate, targets: targets)
+        }
+        return try USDZBlendShapeTrack(keys: keys, offsets: data, minimumVertexCount: minimumVertexCount)
     }
 
     private static func hasSupportedMocapSceneVersion(_ metadata: ArraySlice<UInt8>) throws -> Bool

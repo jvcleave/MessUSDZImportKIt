@@ -303,21 +303,24 @@ public struct USDZMeshSkin: Codable, Sendable
     public let normals: [SIMD3<Float>]
     public let influencesPerVertex: Int
     public let influences: [Influence]
+    public let blendShapes: USDZBlendShapeTrack?
 
-    public init(skeletonPath: String, positions: [SIMD3<Float>], normals: [SIMD3<Float>], influencesPerVertex: Int, influences: [Influence])
+    public init(skeletonPath: String, positions: [SIMD3<Float>], normals: [SIMD3<Float>], influencesPerVertex: Int, influences: [Influence], blendShapes: USDZBlendShapeTrack? = nil)
     {
         self.skeletonPath = skeletonPath
         self.positions = positions
         self.normals = normals
         self.influencesPerVertex = influencesPerVertex
         self.influences = influences
+        self.blendShapes = blendShapes
     }
 
-    var byteCount: Int { positions.count * 32 + influences.count * 8 }
+    var byteCount: Int { positions.count * 32 + influences.count * 8 + (blendShapes?.byteCount ?? 0) }
 
     public func isValid(jointCount: Int) -> Bool
     {
-        guard (1 ... 32).contains(influencesPerVertex),
+        guard (blendShapes?.minimumVertexCount ?? 0) <= positions.count,
+              (1 ... 32).contains(influencesPerVertex),
               positions.count <= Int.max / influencesPerVertex, normals.count == positions.count,
               influences.count == positions.count * influencesPerVertex,
               positions.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }),

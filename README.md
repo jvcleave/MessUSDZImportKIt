@@ -5,7 +5,7 @@ Import local USDZ files as immutable, `Sendable` Swift values for meshes, scene 
 ## Install
 
 Requires Apple Silicon, macOS 15.6+, and Swift 6.2+. OpenUSD is bundled.
-Add the package in Xcode or SwiftPM with a minimum version of `1.2.0` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
+Add the package in Xcode or SwiftPM with a minimum version of `1.3.0` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
 
 ## Import
 
@@ -38,6 +38,14 @@ The importer uses `.standard` limits by default. Pass `.maps` for larger assets 
 - Find mesh `parts` in `nodes`. Look up `materialPath` in `materials` or `unresolvedMaterials` by `path`, and each texture binding’s `archivePath` in `images`. The scene uses meters and a right-handed Y-up frame, with bottom-left UVs and top-left RGBA8 rows. [Result types](Sources/MessUSDZImportKit/USDZImportTypes.swift)
 - Use `skin.skeletonPath` to find a rig or skeleton and apply its `worldTransform`. Sample a rig’s `jointMatrices(at:)` in seconds from the authored start. [Skeletal animation](Sources/MessUSDZImportKit/USDZSkeletalAnimation.swift)
 - Check `completeness` and `issues` for skipped content or unresolved materials by source path. Region diagnostics appear in `regionIssues`. Failures, including files with no usable triangles, throw `USDZImportFailure` with the stage and collected issues. Cancellation throws `CancellationError`.
+
+## Animated clothing in 1.3.0
+
+For a Creator single-Human clip, enable `includeSkeletalAnimation`. Each supported garment may have a [sparse correction track](Sources/MessUSDZImportKit/USDZBlendShapeTrack.swift) on `skin.blendShapes`. At each seek, copy the original bind positions and normals, call `track.apply(at:positions:normals:)` in seconds, then apply the joint transforms and normalize the final normals. Applying offsets to the previous frame would accumulate deformation.
+
+For GPU playback, `sample(at:)` returns up to six weighted ranges in the packed offsets. Each record contains a position delta with the bind vertex index in its fourth component, then a normal delta. Both are four-component floats. Use `maximumWeightSum` when deriving conservative bounds.
+
+Support is specific to the Creator rig at `/Human/Rig`, with sparse indexed position and normal offsets, identity geometry binding, Y up, meters and start time zero. General blend shape rigs, in-betweens and partial selection of a corrected mesh are outside this profile. Inspect import issues before accepting a partial result. Existing joint-only animations have no correction track.
 
 ## Layer tools
 

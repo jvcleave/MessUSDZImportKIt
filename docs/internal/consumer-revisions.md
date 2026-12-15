@@ -1,23 +1,17 @@
 # MessUSDZImportKit and MessUSDZArchiveKit consumer revisions
 
-Local rollout as of November 30, 2026. `MessUSDZImportKit` reads USDZ and provides the OpenUSD bridge that Creator uses to write binary USD layers. Its sister package, `MessUSDZArchiveKit`, packages staged USD layers and assets into the final `.usdz` file.
+December 15, 2026. The 1.3.0 rollout adds sparse single-Human garment corrections to the importer. Archive packaging is unchanged.
 
 ## MessUSDZImportKit consumers
 
-ImportKit `1.1.0` resolves to `bd127665e1928682911cd8cde3ffe727cb906843`. MessScene and MESS use that release commit through the MESS bundle’s local submodule. The two Creator projects and FabricPerformer declare exact version `1.1.0`. [ImportKit 1.1.0 release](https://github.com/jvcleave/MessUSDZImportKIt/releases/tag/1.1.0)
-
-| Consumer | Importer revision | Dependency and verification |
+| Consumer | Target revision | Verification |
 | --- | --- | --- |
-| MessScene via `MessSceneKit` | `bd12766` | The manifest uses `../../../../MessUSDZImportKit`. The local checkout and the staged MESS bundle gitlink point to the release commit. [MessSceneKit manifest](https://github.com/jvcleave/MessSceneApp/blob/dbbc7ac36463d07e9393e14aab04b8a749e049df/Packages/MessSceneKit/Package.swift#L39) |
-| MessCharacterCreatorApp | `bd12766` | `Package.swift` declares exact `1.1.0`. The SwiftPM and Xcode lockfiles record the release revision. |
-| MessCharacterCreator | `bd12766` | `Package.swift` declares exact `1.1.0`. The SwiftPM and Xcode lockfiles record the release revision. |
-| JVC_FABRIC_PLUGINS via FabricPerformer | `bd12766` | `FabricPerformer.xcodeproj` declares exact `1.1.0`. The project and local Fabric workspace lockfiles record the release revision. |
+| MessSceneApp via MessSceneKit | Exact 1.3.0 | Reopen an imported scene, evaluate bounds and compare Metal positions and normals against Creator. |
+| MESS | Via the pinned MessSceneApp submodule | Resolve the shared workspace with the same release and build both macOS apps. |
+| MessCharacterCreator | Exact 1.3.0 | Check the binary writer, authored motion and exported wardrobe. Refresh SwiftPM, Xcode and FaceFitProbe resolutions. |
+| FabricPerformer | Exact 1.1.0 | Deliberately unchanged for this rollout. Its mapped skeleton importer does not participate in the new Scene playback path. |
 
-The MESS app links the local `MessSceneKit` package, so it uses the same importer checkout as MessScene. [MESS app project](https://github.com/jvcleave/JVCDataMosh/blob/d7ae22e56102be774d8c14d1bfbe6ad736fabc3b/MessApp.xcodeproj/project.pbxproj#L1843-L1845)
-
-EarthKit’s Swift package graph contains `MessGLBKit` and `MessUSDZArchiveKit`. EarthKit uses Apple’s Model I/O to write `.usdc` geometry layers and read geometry from its USDZ exports. [EarthKit lockfile](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Package.resolved), [Geometry writer](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Sources/MessEarthKit/Tiles/EarthUSDZGeometry.swift#L33), [Export reader](https://github.com/jvcleave/MessEarthKit/blob/8aebf4aceaaaa4300d907f7ed91a2635983c4e70/Sources/MessEarthKit/API/EarthUSDZExportReader.swift#L91)
-
-For supported static GLB imports, MessScene calls EarthKit to write a USDZ and then calls ImportKit from `SceneCanonicalGLBImport` to read that archive. [MessScene conversion](https://github.com/jvcleave/MessSceneApp/blob/a49c3530c14cb9314ff4c99cc9d74fc8f5389720/Packages/MessSceneKit/Sources/MessSceneEditor/Models/SceneEarthCaptureModelImporter.swift#L314-L326), [MessScene import](https://github.com/jvcleave/MessSceneApp/blob/a49c3530c14cb9314ff4c99cc9d74fc8f5389720/Packages/MessSceneKit/Sources/MessSceneEditor/Models/SceneCanonicalGLBImport.swift#L18)
+The older consumer snapshot also listed a separate MessCharacterCreatorApp checkout. The active Creator app is in MessCharacterCreator. No separate legacy project is included in this rollout.
 
 ## MessUSDZArchiveKit consumers
 
