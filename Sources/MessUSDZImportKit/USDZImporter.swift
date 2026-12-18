@@ -66,7 +66,15 @@ public actor USDZImporter
             try Task.checkCancellation()
             stage = .stage
             await progress(stage)
-            let description = try await reader.read(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, includeMappedSkeletons: includeMappedSkeletons, includeCameras: includeCameras, requiresCompactMocapScenes: requiresCompactMocapScenes)
+            let description = try await reader.read(
+                sourceURL: sourceURL,
+                geometryURL: geometryURL,
+                limits: limits,
+                includeMappedSkeletons: includeMappedSkeletons,
+                includeCameras: includeCameras,
+                requiresCompactMocapScenes: requiresCompactMocapScenes,
+                includeSkeletalAnimation: includeSkeletalAnimation
+            )
             issues = description.issues
             stage = .geometry
             await progress(stage)

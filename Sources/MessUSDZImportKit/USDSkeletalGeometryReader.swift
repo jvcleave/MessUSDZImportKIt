@@ -53,7 +53,7 @@ struct USDSkeletalGeometryReader
         self.mocapVisibility = mocapVisibility
     }
 
-    mutating func readReferencePose(_ mesh: MDLMesh, positions: [SIMD3<Float>], normals: [SIMD3<Float>], remainingBytes: Int) throws -> ReferencePose?
+    mutating func readReferencePose(_ mesh: MDLMesh, positions: [SIMD3<Float>], normals: [SIMD3<Float>], remainingBytes: Int, blendShapes: USDZBlendShapeTrack? = nil) throws -> ReferencePose?
     {
         guard let binding = mesh.components.first(where: { $0 is MDLAnimationBindComponent }) as? MDLAnimationBindComponent,
               let skeleton = binding.skeleton
@@ -109,6 +109,16 @@ struct USDSkeletalGeometryReader
         let columns = binding.geometryBindTransform.columns
         let geomBind = normalizedTransform(simd_float4x4(columns: (SIMD4<Float>(columns.0), SIMD4<Float>(columns.1), SIMD4<Float>(columns.2), SIMD4<Float>(columns.3))))
         guard Self.isInvertible(geomBind) else { throw USDZImportError.invalidTransform(mesh.name) }
+        var initialPositions = positions
+        var initialNormals = normals
+        if let blendShapes
+        {
+            guard blendShapes.minimumVertexCount <= positions.count, normals.count == positions.count,
+                  geomBind == matrix_identity_float4x4, skeletonPath == "/Human/Rig",
+                  !includeAnimation || animation != nil else { throw USDZImportError.unsupportedContent("blend shape rig") }
+            guard blendShapes.byteCount <= remainingBytes - vertexBytes else { throw USDZImportError.capacityExceeded }
+            if includeAnimation { try blendShapes.apply(at: 0, positions: &initialPositions, normals: &initialNormals) }
+        }
         let inverseBindNormal = simd_transpose(simd_inverse(geomBind))
         let prepared: PreparedRig
         let rigBytes: Int
@@ -128,7 +138,7 @@ struct USDSkeletalGeometryReader
                 animation: animation,
                 jointIndices: jointIndices,
                 duration: duration,
-                remainingBytes: remainingBytes - vertexBytes
+                remainingBytes: remainingBytes - vertexBytes - (blendShapes?.byteCount ?? 0)
             )
             rigBytes = prepared.byteCount
         }
@@ -166,8 +176,10 @@ struct USDSkeletalGeometryReader
                 influences.append(.init(joint: mapped, weight: weight))
                 if weight > 0
                 {
-                    posedPosition += (prepared.startMatrices[Int(mapped)] * position) * weight
-                    posedNormal += (prepared.startNormals[Int(mapped)] * bindNormal) * weight
+                    let startPoint = blendShapes == nil ? position : SIMD4(initialPositions[vertex], 1)
+                    let startNormal = blendShapes == nil ? bindNormal : SIMD4(initialNormals[vertex], 0)
+                    posedPosition += (prepared.startMatrices[Int(mapped)] * startPoint) * weight
+                    posedNormal += (prepared.startNormals[Int(mapped)] * startNormal) * weight
                 }
                 total += weight
             }
@@ -182,7 +194,7 @@ struct USDSkeletalGeometryReader
             posedNormals.append(direction / posedLength)
         }
         preparedRigs[skeletonPath] = prepared
-        let skin = USDZMeshSkin(skeletonPath: skeletonPath, positions: bindPositions, normals: bindNormals, influencesPerVertex: laneCount, influences: influences)
+        let skin = USDZMeshSkin(skeletonPath: skeletonPath, positions: bindPositions, normals: bindNormals, influencesPerVertex: laneCount, influences: influences, blendShapes: includeAnimation ? blendShapes : nil)
         return ReferencePose(skin: skin, positions: posedPositions, normals: posedNormals, worldTransform: prepared.worldTransform, rigBytes: rigBytes)
     }
 

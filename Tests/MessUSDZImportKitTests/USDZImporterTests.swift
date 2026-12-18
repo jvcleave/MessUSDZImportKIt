@@ -56,7 +56,8 @@ struct USDZImporterTests
             #expect(layer.contains("timeCodesPerSecond = 4"))
             #expect(!layer.contains("SkelAnimation"))
             #expect(!layer.contains("def Mesh"))
-            await #expect(throws: USDZImportError.self) {
+            await #expect(throws: USDZImportError.self)
+            {
                 try await USDLayerReader.captureMetadata(sourceURL: url, maximumBytes: bytes.count - 1)
             }
         }
@@ -413,6 +414,137 @@ struct USDZImporterTests
         #expect(FileManager.default.fileExists(atPath: directory.path) == false)
     }
 
+    @Test
+    func interpolatesDisjointShapeTargetsAndRejectsInvalidRanges() throws
+    {
+        let values: [SIMD4<Float>] = [
+            SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0),
+            SIMD4(0, 0, 2, 2), SIMD4(1, 0, 0, 0),
+        ]
+        let data = values.withUnsafeBytes { Data($0) }
+        let track = try USDZBlendShapeTrack(
+            keys: [
+                .init(time: 0, targets: [.init(start: 0, count: 1, weight: 1)]),
+                .init(time: 2, targets: [.init(start: 1, count: 1, weight: 1)]),
+            ],
+            offsets: data,
+            minimumVertexCount: 3
+        )
+        var points = [SIMD3<Float>](repeating: .zero, count: 3)
+        var normals = points
+        try track.apply(at: 0.5, positions: &points, normals: &normals)
+        #expect(points == [SIMD3(0.75, 0, 0), .zero, SIMD3(0, 0, 0.5)])
+        #expect(normals == [SIMD3(0, 0.75, 0), .zero, SIMD3(0.25, 0, 0)])
+        #expect(throws: USDZImportError.self)
+        {
+            try USDZBlendShapeTrack(keys: track.keys, offsets: data, minimumVertexCount: 2)
+        }
+        #expect(throws: USDZImportError.self)
+        {
+            let invalid = USDZBlendShapeTrack.Target(start: Int.max, count: 1, weight: 1)
+            return try USDZBlendShapeTrack(keys: [.init(time: 0, targets: [invalid])], offsets: data, minimumVertexCount: 3)
+        }
+    }
+
+    @Test
+    func blendsAnchorsAndResidualThroughReopenAndSeek() throws
+    {
+        let values: [SIMD4<Float>] = [
+            SIMD4(2, 0, 0, 0), .zero, SIMD4(0, 4, 0, 0), .zero, SIMD4(0, 0, 1, 0), SIMD4(0, 1, 0, 0),
+        ]
+        let data = values.withUnsafeBytes { Data($0) }
+        let targets: [USDZBlendShapeTrack.Target] = [
+            .init(start: 0, count: 1, weight: 0.25),
+            .init(start: 1, count: 1, weight: 0.75),
+            .init(start: 2, count: 1, weight: 1),
+        ]
+        let initial = USDZBlendShapeTrack.Key(time: 0, targets: [])
+        let track = try USDZBlendShapeTrack(
+            keys: [initial, .init(time: 1, targets: targets)],
+            offsets: data,
+            minimumVertexCount: 1
+        )
+        let reopened = try JSONDecoder().decode(USDZBlendShapeTrack.self, from: JSONEncoder().encode(track))
+        var points = [SIMD3<Float>.zero]
+        var normals = points
+        try reopened.apply(at: 0.5, positions: &points, normals: &normals)
+        #expect(points == [SIMD3(0.25, 1.5, 0.5)])
+        #expect(normals == [SIMD3(0, 0.5, 0)])
+        #expect(throws: USDZImportError.self)
+        {
+            try USDZBlendShapeTrack(keys: [.init(time: 0, targets: targets + targets)], offsets: data, minimumVertexCount: 1)
+        }
+    }
+
+    @Test
+    func rejectsOverlappingTargetRangesEvenWhenTheirSizesAddUp() throws
+    {
+        let values: [SIMD4<Float>] = [
+            .zero, .zero, SIMD4(0, 0, 0, 1), .zero, SIMD4(0, 0, 0, .nan), .zero,
+        ]
+        let data = values.withUnsafeBytes { Data($0) }
+        let keys: [USDZBlendShapeTrack.Key] = [
+            .init(time: 0, targets: [.init(start: 0, count: 2, weight: 1)]),
+            .init(time: 1, targets: [.init(start: 1, count: 1, weight: 1)]),
+        ]
+        #expect(throws: USDZImportError.self)
+        {
+            try USDZBlendShapeTrack(keys: keys, offsets: data, minimumVertexCount: 2)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MESS_SEATED_USDZ"] != nil))
+    func retainsCreatorSeatedPanels() async throws
+    {
+        struct Sample: Decodable
+        {
+            let id: String
+            let seconds: Double
+            let positions: [SIMD3<Float>]
+            let normals: [SIMD3<Float>]
+        }
+
+        let directory = try #require(ProcessInfo.processInfo.environment["MESS_SEATED_USDZ"])
+        let folder = URL(fileURLWithPath: directory, isDirectory: true)
+        let source = folder.appending(path: "Seated.usdz")
+        let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: folder.appending(path: "Creator.json")))
+        let reader = USDZImporter(fileAccess: FixtureFiles(), limits: .maps)
+        let result = try await reader.importFile(source, includeSkeletalAnimation: true, includeMappedSkeletons: true)
+        #expect(result.issues.isEmpty)
+        let rig = try #require(result.skeletalRigs["/Human/Rig"])
+        #expect(!samples.isEmpty)
+        for sample in samples
+        {
+            let suffix = sample.id.replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: ".", with: "_")
+            let node = try #require(result.nodes.first { $0.sourcePath.hasSuffix(suffix) })
+            let skin = try #require(node.parts.first?.skin)
+            let shapes = try #require(skin.blendShapes)
+            var points = skin.positions
+            var normals = skin.normals
+            try shapes.apply(at: sample.seconds, positions: &points, normals: &normals)
+            let matrices = try rig.jointMatrices(at: sample.seconds)
+            try #require(points.count == sample.positions.count && normals.count == sample.normals.count)
+            var distance: Float = 0
+            var normalError: Float = 0
+            for i in points.indices
+            {
+                var p = SIMD4<Float>.zero
+                var n = SIMD4<Float>.zero
+                let start = i * skin.influencesPerVertex
+                for link in skin.influences[start ..< start + skin.influencesPerVertex] where link.weight > 0
+                {
+                    let matrix = matrices[Int(link.joint)]
+                    p += matrix * SIMD4(points[i], 1) * link.weight
+                    n += matrix * SIMD4(normals[i], 0) * link.weight
+                }
+                distance = max(distance, simd_distance(simd_make_float3(p), sample.positions[i]))
+                normalError = max(normalError, simd_distance(simd_normalize(simd_make_float3(n)), sample.normals[i]))
+            }
+            #expect(distance < 0.00001)
+            #expect(normalError < 0.0001)
+        }
+    }
+
     @Test func retainsAuthoredSkeletalMotionWithBindGeometry() async throws
     {
         let url = try #require(Bundle.module.url(forResource: "posed-skinning", withExtension: "usdz", subdirectory: "Fixtures"))
@@ -632,7 +764,8 @@ struct USDZImporterTests
             }
         }
         """
-        try await FixtureFiles().withTemporaryDirectory { directory in
+        try await FixtureFiles().withTemporaryDirectory
+        { directory in
             let url = directory.appending(path: "Camera.usdz")
             try USDZLayerArchive.write(layer: layer, images: [], workspace: directory, destination: url)
             let (camera, resolution) = try await USDLayerReader.mocapSourceCamera(sourceURL: url)
