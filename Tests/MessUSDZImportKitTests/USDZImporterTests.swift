@@ -592,7 +592,7 @@ struct USDZImporterTests
         #expect(simd_distance(start, SIMD4<Float>(2.5, 2.5, 0, 1)) < 0.0001)
         #expect(rig.duration == 1)
         let midpoint = try #require(rig.jointMatrices(at: 0.5).first)
-        let world = rig.worldTransform * midpoint * SIMD4(skin.positions[origin], 1)
+        let world: SIMD4<Float> = rig.worldTransform * (midpoint * SIMD4(skin.positions[origin], 1))
         #expect(simd_distance(world, SIMD4<Float>(9.25, 2.5, 0, 1)) < 0.0001)
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary

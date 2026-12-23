@@ -281,7 +281,9 @@ actor USDStageReader
         var meshAttributions: [String: [String]] = [:]
         let readsShapes = includeSkeletalAnimation || includeMappedSkeletons
         var arrays = [String: [String: ArraySlice<UInt8>]]()
-        var samples = [(time: Double, active: [(Int, Float)], width: Int)]()
+        typealias WeightSample = (time: Double, active: [(Int, Float)], width: Int)
+        var weightsByMotion = [String: [WeightSample]]()
+        var shapeMotions = Set(["/Human/Rig/Motion"])
         var shapeBudget = limits.maximumDecodedBytes
         var primCount = 0
         var regionHeaders: [String: [String: Token]] = [:]
@@ -356,6 +358,7 @@ actor USDStageReader
                 primCount += 1
             }
             let isMocapSlot = isCreatorMocapScene && type == "SkelRoot" && USDZMocapSceneFormat.isSlotPath(path)
+            if isMocapSlot { shapeMotions.insert(path + "/Rig/Motion") }
             var properties: [String: Value] = [:]
             while let token = try lexer.next(skipNewlines: true)
             {
@@ -424,8 +427,9 @@ actor USDStageReader
                         else { throw USDZImportError.unsupportedContent(path) }
                         if case .symbol(123) = next
                         {
-                            if readsShapes, path == "/Human/Rig/Motion", name == "blendShapeWeights.timeSamples"
+                            if readsShapes, name == "blendShapeWeights.timeSamples", shapeMotions.contains(path)
                             {
+                                var samples = [WeightSample]()
                                 while let entry = try lexer.next(skipNewlines: true)
                                 {
                                     if case .symbol(125) = entry { break }
@@ -451,6 +455,7 @@ actor USDStageReader
                                     guard samples.count < USDSkeletalGeometryReader.maximumSamples else { throw USDZImportError.capacityExceeded }
                                     samples.append((time, active, width))
                                 }
+                                weightsByMotion[path] = samples
                             }
                             else if isMocapSlot, name == "visibility.timeSamples"
                             {
@@ -835,7 +840,12 @@ actor USDStageReader
                 {
                     guard axis == .y, unit == 1, start == 0, !bakedPaths.contains(prim.path)
                     else { throw USDZImportError.unsupportedContent("blend shape basis") }
-                    let track = try Self.blendTrack(mesh: prim, prims: prims, arrays: arrays, samples: samples, rate: rate, maximumBytes: shapeBudget)
+                    // Resolve the containing SkelRoot first. Sibling slots may use
+                    // identical channel names and independent animation clocks.
+                    guard let split = prim.path.lastIndex(of: "/") else { throw USDZImportError.invalidSourceMetadata }
+                    let rig = String(prim.path[..<split]) + "/Rig"
+                    guard let samples = weightsByMotion[rig + "/Motion"] else { throw USDZImportError.unsupportedContent("missing blend shape animation at " + rig) }
+                    let track = try Self.blendTrack(mesh: prim, rig: rig, prims: prims, arrays: arrays, samples: samples, rate: rate, maximumBytes: shapeBudget)
                     guard track.byteCount <= shapeBudget else { throw USDZImportError.capacityExceeded }
                     shapeBudget -= track.byteCount
                     blendShapes = track
@@ -1010,6 +1020,7 @@ actor USDStageReader
     /// channels belonging only to another garment on the same rig.
     private static func blendTrack(
         mesh: Prim,
+        rig: String,
         prims: [String: Prim],
         arrays: [String: [String: ArraySlice<UInt8>]],
         samples: [(time: Double, active: [(Int, Float)], width: Int)],
@@ -1018,7 +1029,6 @@ actor USDStageReader
     ) throws -> USDZBlendShapeTrack
     {
         let unsupported = USDZImportError.unsupportedContent("unsupported sparse blend shapes on " + mesh.path)
-        let rig = "/Human/Rig"
         let motion = rig + "/Motion"
         guard case .path(rig)? = mesh.properties["skel:skeleton"],
               case .path(motion)? = prims[rig]?.properties["skel:animationSource"],

@@ -5,7 +5,7 @@ Import local USDZ files as immutable, `Sendable` Swift values for meshes, scene 
 ## Install
 
 Requires Apple Silicon, macOS 15.6+, and Swift 6.2+. OpenUSD is bundled.
-Add the package in Xcode or SwiftPM with a minimum version of `1.3.0` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
+Add the package in Xcode or SwiftPM with a minimum version of `1.3.1` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
 
 ## Import
 
@@ -39,13 +39,17 @@ The importer uses `.standard` limits by default. Pass `.maps` for larger assets 
 - Use `skin.skeletonPath` to find a rig or skeleton and apply its `worldTransform`. Sample a rig’s `jointMatrices(at:)` in seconds from the authored start. [Skeletal animation](Sources/MessUSDZImportKit/USDZSkeletalAnimation.swift)
 - Check `completeness` and `issues` for skipped content or unresolved materials by source path. Region diagnostics appear in `regionIssues`. Failures, including files with no usable triangles, throw `USDZImportFailure` with the stage and collected issues. Cancellation throws `CancellationError`.
 
-## Animated clothing in 1.3.0
+## Photo Heads and animated clothing in 1.3.1
+
+Creator's Baked Animation and MOCAP SCENE exports can contain animated Photo Heads. Each scene slot binds its own facial weights to its rig. Use `includeBlendShapeAnimation: true` to retain animation only when sparse targets are present. This avoids loading all joint tracks for a scene with no sparse animation.
+
+[USDZBlendShapeAnimation](Sources/MessUSDZImportKit/USDZBlendShapeAnimation.swift) prepares supported textured meshes on a worker. Call `sample(at:)` with the same time as the joint animation. The resulting vertex positions and normals are in skeleton space. Apply each surface's rig placement once, and follow its slot visibility.
 
 For a Creator single-Human clip, enable `includeSkeletalAnimation`. Each supported garment may have a [sparse correction track](Sources/MessUSDZImportKit/USDZBlendShapeTrack.swift) on `skin.blendShapes`. At each seek, copy the original bind positions and normals, call `track.apply(at:positions:normals:)` in seconds, then apply the joint transforms and normalize the final normals. Applying offsets to the previous frame would accumulate deformation.
 
 For GPU playback, `sample(at:)` returns up to six weighted ranges in the packed offsets. Each record contains a position delta with the bind vertex index in its fourth component, then a normal delta. Both are four-component floats. Use `maximumWeightSum` when deriving conservative bounds.
 
-Support is specific to the Creator rig at `/Human/Rig`, with sparse indexed position and normal offsets, identity geometry binding, Y up, meters and start time zero. General blend shape rigs, in-betweens and partial selection of a corrected mesh are outside this profile. Inspect import issues before accepting a partial result. Existing joint-only animations have no correction track.
+Support is specific to Creator rigs at `/Human/Rig` and `/MocapScene/Mesh_XX/Rig`, with sparse indexed position and normal offsets, identity geometry binding, Y up, meters and start time zero. General blend shape rigs, in-betweens and partial selection of a corrected mesh are outside this profile. Inspect import issues before accepting a partial result. Existing joint-only animations have no correction track.
 
 ## Layer tools
 
