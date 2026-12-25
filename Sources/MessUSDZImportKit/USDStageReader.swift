@@ -474,11 +474,11 @@ actor USDStageReader
                                 // Preserve the full uint64 before numeric properties are converted to Double.
                                 switch next
                                 {
-                                case .word("None"): break
-                                case let .word(rawID):
-                                    guard let id = UInt64(rawID) else { throw USDZImportError.unsupportedContent(path + "." + name) }
-                                    mocapTrackIDs[path] = id
-                                default: throw USDZImportError.unsupportedContent(path + "." + name)
+                                    case .word("None"): break
+                                    case let .word(rawID):
+                                        guard let id = UInt64(rawID) else { throw USDZImportError.unsupportedContent(path + "." + name) }
+                                        mocapTrackIDs[path] = id
+                                    default: throw USDZImportError.unsupportedContent(path + "." + name)
                                 }
                             }
                             if readsShapes, case let .group(91, bytes) = next,
@@ -541,8 +541,11 @@ actor USDStageReader
         var mocapVisibility: [String: USDZRigVisibility] = [:]
         for (path, samples) in mocapSamples
         {
-            mocapVisibility[path] = USDZRigVisibility(trackID: mocapTrackIDs[path], samples: samples.map
-            { .init(time: ($0.time - start) / rate, isVisible: $0.isVisible) })
+            mocapVisibility[path] = USDZRigVisibility(
+                trackID: mocapTrackIDs[path],
+                samples: samples.map
+                { .init(time: ($0.time - start) / rate, isVisible: $0.isVisible) }
+            )
         }
         guard mocapVisibility.values.allSatisfy(\.isValid) else { throw USDZImportError.invalidSourceMetadata }
         let axis: USDZSourceUpAxis
@@ -563,6 +566,9 @@ actor USDStageReader
             return Self.text(reader.properties["inputs:varname"])
         }
 
+        // The resolver can normalize repeated separators and dot segments.
+        // Only accept paths to this package, never a different external file.
+        let packagePrefixes = [sourceURL.path, sourceURL.standardized.path, sourceURL.standardizedFileURL.path].map { $0 + "[" }
         func texture(_ connection: String, vertexFactor: SIMD4<Float>?) throws -> USDZTextureBinding
         {
             guard let separator = connection.range(of: ".outputs:")
@@ -579,8 +585,8 @@ actor USDStageReader
                   let uvSet = Self.text(uvReader.properties["inputs:varname"])
             else { throw USDZImportError.unsupportedContent(path) }
             let archivePath: String
-            if reference.hasPrefix(sourceURL.path + "["), reference.hasSuffix("]")
-            { archivePath = String(reference.dropFirst(sourceURL.path.count + 1).dropLast()) }
+            if reference.hasSuffix("]"), let prefix = packagePrefixes.first(where: { reference.hasPrefix($0) })
+            { archivePath = String(reference.dropFirst(prefix.count).dropLast()) }
             else
             {
                 guard reference.hasPrefix("/") == false, reference.contains("[") == false
@@ -797,6 +803,23 @@ actor USDStageReader
             return nil
         }
 
+        // Each mesh sees bindings on all descendant subsets, including
+        // nested scopes. Walk only the ancestors of actual subsets.
+        var subsetBindings: [String: Set<String>] = [:]
+        for subset in orderedPrims where subset.type == "GeomSubset"
+        {
+            try Task.checkCancellation()
+            guard let binding = inheritedBinding(subset.path) else { continue }
+            var path = subset.path[...]
+            while let separator = path.lastIndex(of: "/"), separator != path.startIndex
+            {
+                path = path[..<separator]
+                let ancestor = String(path)
+                if prims[ancestor]?.type == "Mesh"
+                { subsetBindings[ancestor, default: []].insert(binding) }
+            }
+        }
+
         var meshes: [String: USDMeshDescription] = [:]
         var cameraLenses: [String: USDZCameraLens] = [:]
         var skinnableMeshPaths = Set<String>()
@@ -879,12 +902,8 @@ actor USDStageReader
                    jointInterpolation == "vertex", weightInterpolation == "vertex"
                 { skinnableMeshPaths.insert(prim.path) }
             }
-            var materialPaths = Set<String>()
+            var materialPaths = subsetBindings.removeValue(forKey: prim.path) ?? []
             if let binding = inheritedBinding(prim.path) { materialPaths.insert(binding) }
-            for subset in orderedPrims where subset.type == "GeomSubset" && subset.path.hasPrefix(prim.path + "/")
-            {
-                if let binding = inheritedBinding(subset.path) { materialPaths.insert(binding) }
-            }
             var bindingIssue: USDZImportError?
             if skipReason == nil
             {

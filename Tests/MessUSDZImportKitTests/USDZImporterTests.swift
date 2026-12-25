@@ -195,6 +195,45 @@ struct USDZImporterTests
         }
     }
 
+    @Test func subsetBindingsStayWithTheirMeshAncestors() async throws
+    {
+        try await FixtureFiles().withTemporaryDirectory
+        { directory in
+            let source = directory.appendingPathComponent("bindings.usda")
+            try Data("""
+            #usda 1.0
+            def Xform "City"
+            {
+                rel material:binding = </Base>
+                def Mesh "Tower"
+                {
+                    uniform token subdivisionScheme = "none"
+                    def GeomSubset "Roof"
+                    {
+                        rel material:binding = </Roof>
+                    }
+                    def Scope "Facade"
+                    {
+                        rel material:binding = </Glass>
+                        def GeomSubset "Windows" {}
+                    }
+                }
+                def Mesh "Tower2"
+                {
+                    uniform token subdivisionScheme = "none"
+                    def GeomSubset "Other" {}
+                }
+            }
+            def Material "Base" {}
+            def Material "Roof" {}
+            def Material "Glass" {}
+            """.utf8).write(to: source)
+            let stage = try await USDStageReader().read(sourceURL: source, geometryURL: directory.appendingPathComponent("geometry.usdc"), limits: .standard)
+            #expect(stage.meshes["/City/Tower"]?.materialPaths == ["/Base", "/Glass", "/Roof"])
+            #expect(stage.meshes["/City/Tower2"]?.materialPaths == ["/Base"])
+        }
+    }
+
     @Test func readsQuotedMultilineMeshCreditsFromComposedLayer() async throws
     {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("USDZCredits-" + UUID().uuidString)
@@ -326,6 +365,14 @@ struct USDZImporterTests
         {
             guard case .capacityExceeded = error else { throw error }
         }
+    }
+
+    @Test func resolvesEmbeddedImagesWithRedundantPathSeparators() async throws
+    {
+        let source = try #require(Bundle.module.url(forResource: "map-appearance", withExtension: "usdz", subdirectory: "Fixtures"))
+        let url = URL(fileURLWithPath: source.deletingLastPathComponent().path + "//" + source.lastPathComponent)
+        let result = try await USDZImporter(fileAccess: FixtureFiles(), limits: .maps).importFile(url)
+        #expect(result.completeness == .complete && !result.images.isEmpty)
     }
 
     @Test func preservesExportedMapColorsOpacityUnlitAndSampler() async throws

@@ -9,9 +9,9 @@ import ZIPFoundation
 /// GPU texture's format performs the authored color-space conversion at sampling.
 enum USDImageDecoder
 {
-    static func decode(_ path: String, archive: Archive, limits: USDZImportLimits, remainingBytes: Int) throws -> USDZImage
+    static func decode(_ path: String, entry: Entry?, archive: Archive, limits: USDZImportLimits, remainingBytes: Int) throws -> USDZImage
     {
-        guard let entry = archive[path], entry.type == .file else { throw USDZImportError.invalidTexture(path) }
+        guard let entry, entry.type == .file else { throw USDZImportError.invalidTexture(path) }
         guard entry.uncompressedSize <= limits.maximumEncodedTextureBytes else { throw USDZImportError.capacityExceeded }
         var encoded = Data()
         let checksum = try archive.extract(entry)
@@ -133,7 +133,9 @@ enum USDImageDecoder
     }
 
     private static func pngColorSpace(
-        _ properties: [CFString: Any], image: CGImage, fallback: USDZImageColorSpace
+        _ properties: [CFString: Any],
+        image: CGImage,
+        fallback: USDZImageColorSpace
     ) -> USDZImageColorSpace
     {
         let png = properties[kCGImagePropertyPNGDictionary] as? [CFString: Any]

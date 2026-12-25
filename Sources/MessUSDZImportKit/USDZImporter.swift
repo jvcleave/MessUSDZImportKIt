@@ -122,6 +122,28 @@ public actor USDZImporter
             guard extraction.triangleCount > 0 else { throw USDZImportError.emptyGeometry }
             stage = .textures
             await progress(stage)
+            // Archive[path] starts a fresh linear search for each image.
+            // Retain only referenced members and match the first duplicate.
+            var textureEntries: [String: Entry] = [:]
+            if loadTextureImages
+            {
+                var needed = Set<String>()
+                for material in description.materials.values
+                {
+                    try Task.checkCancellation()
+                    for binding in material.maps.values { needed.insert(binding.archivePath) }
+                }
+                if !needed.isEmpty
+                {
+                    for entry in archive
+                    {
+                        try Task.checkCancellation()
+                        let path = entry.path
+                        if needed.remove(path) != nil { textureEntries[path] = entry }
+                        if needed.isEmpty { break }
+                    }
+                }
+            }
             var images: [String: USDZImage] = [:]
             var failedImages: [String: USDZImportError] = [:]
             var byteCount = extraction.geometryByteCount
@@ -136,7 +158,7 @@ public actor USDZImporter
                     {
                         if let reason = failedImages[binding.archivePath] { throw reason }
                         let image: USDZImage
-                        do { image = try USDImageDecoder.decode(binding.archivePath, archive: archive, limits: limits, remainingBytes: limits.maximumDecodedBytes - byteCount) }
+                        do { image = try USDImageDecoder.decode(binding.archivePath, entry: textureEntries[binding.archivePath], archive: archive, limits: limits, remainingBytes: limits.maximumDecodedBytes - byteCount) }
                         catch is CancellationError { throw CancellationError() }
                         catch
                         {
