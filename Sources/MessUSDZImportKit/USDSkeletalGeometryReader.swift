@@ -113,8 +113,9 @@ struct USDSkeletalGeometryReader
         var initialNormals = normals
         if let blendShapes
         {
-            guard blendShapes.minimumVertexCount <= positions.count, normals.count == positions.count,
-                  geomBind == matrix_identity_float4x4, skeletonPath == "/Human/Rig",
+            guard let split = mesh.path.lastIndex(of: "/"),
+                  blendShapes.minimumVertexCount <= positions.count, normals.count == positions.count,
+                  geomBind == matrix_identity_float4x4, skeletonPath == String(mesh.path[..<split]) + "/Rig",
                   !includeAnimation || animation != nil else { throw USDZImportError.unsupportedContent("blend shape rig") }
             guard blendShapes.byteCount <= remainingBytes - vertexBytes else { throw USDZImportError.capacityExceeded }
             if includeAnimation { try blendShapes.apply(at: 0, positions: &initialPositions, normals: &initialNormals) }

@@ -22,9 +22,10 @@ public actor USDZImporter
     /// When texture pixels are omitted, authored material/map metadata remains
     /// available and images is empty. Hosts must omit image-map rendering too.
     /// Opt in to preserving supported skeletal animation and its bind data.
+    /// Enable includeBlendShapeAnimation to retain rig animation only for files with sparse shapes.
     /// Mapped skeletons can be retained independently of animation samples.
     /// Opt in to returning centered embedded cameras in stage coordinates.
-    public func importFile(_ sourceURL: URL, loadTextureImages: Bool = true, includeSkeletalAnimation: Bool = false, includeMappedSkeletons: Bool = false, includeCameras: Bool = false, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
+    public func importFile(_ sourceURL: URL, loadTextureImages: Bool = true, includeSkeletalAnimation: Bool = false, includeBlendShapeAnimation: Bool = false, includeMappedSkeletons: Bool = false, includeCameras: Bool = false, progress: @Sendable (USDZImportStage) async -> Void = { _ in }) async throws -> USDZImportResult
     {
         do
         {
@@ -37,6 +38,7 @@ public actor USDZImporter
                     geometryURL: directory.appendingPathComponent("pose.usdc"),
                     loadTextureImages: loadTextureImages,
                     includeSkeletalAnimation: includeSkeletalAnimation,
+                    includeBlendShapeAnimation: includeBlendShapeAnimation,
                     includeMappedSkeletons: includeMappedSkeletons,
                     includeCameras: includeCameras,
                     progress: progress
@@ -48,7 +50,7 @@ public actor USDZImporter
         catch { throw USDZImportFailure(stage: .reading, reason: .operationFailed(error.localizedDescription), issues: []) }
     }
 
-    private func importFile(_ sourceURL: URL, geometryURL: URL, loadTextureImages: Bool, includeSkeletalAnimation: Bool, includeMappedSkeletons: Bool, includeCameras: Bool, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
+    private func importFile(_ sourceURL: URL, geometryURL: URL, loadTextureImages: Bool, includeSkeletalAnimation: Bool, includeBlendShapeAnimation: Bool, includeMappedSkeletons: Bool, includeCameras: Bool, progress: @Sendable (USDZImportStage) async -> Void) async throws -> USDZImportResult
     {
         var stage = USDZImportStage.reading
         var issues: [USDZImportIssue] = []
@@ -73,15 +75,16 @@ public actor USDZImporter
                 includeMappedSkeletons: includeMappedSkeletons,
                 includeCameras: includeCameras,
                 requiresCompactMocapScenes: requiresCompactMocapScenes,
-                includeSkeletalAnimation: includeSkeletalAnimation
+                includeSkeletalAnimation: includeSkeletalAnimation || includeBlendShapeAnimation
             )
             issues = description.issues
             stage = .geometry
             await progress(stage)
+            let animate = includeSkeletalAnimation || (includeBlendShapeAnimation && description.meshes.values.contains { $0.blendShapes != nil })
             let extraction = try await extractor.extractManagedModel(
                 sourceURL: description.geometryURL,
-                skeletalSourceURL: includeSkeletalAnimation || includeMappedSkeletons || !description.meshRegions.isEmpty ? sourceURL : nil,
-                includeSkeletalAnimation: includeSkeletalAnimation,
+                skeletalSourceURL: animate || includeMappedSkeletons || !description.meshRegions.isEmpty ? sourceURL : nil,
+                includeSkeletalAnimation: animate,
                 description: description,
                 limits: limits
             )
