@@ -207,17 +207,29 @@ public struct USDZSkeletalRig: Codable, Sendable
             && scales.values.allSatisfy { $0.x > 0 && $0.y > 0 && $0.z > 0 }
     }
 
-    /// Samples local TRS first and evaluates the hierarchy before applying inverse binds.
-    public func jointMatrices(at seconds: TimeInterval) throws -> [simd_float4x4]
+    /// The bind-palette order used by mesh influences and local pose samples.
+    public struct JointReference: Sendable
+    {
+        public let parent: Int?
+        public let localReferenceTransform: simd_float4x4
+        public let inverseBindTransform: simd_float4x4
+    }
+
+    /// Read once when preparing a motion binding. Parents precede their children.
+    public var jointReferences: [JointReference]
+    {
+        joints.map { JointReference(parent: $0.parent, localReferenceTransform: $0.restTransform.matrix, inverseBindTransform: $0.inverseBindTransform.matrix) }
+    }
+
+    /// Parent-relative transforms before hierarchy evaluation, inverse binds or world placement.
+    public func localJointTransforms(at seconds: TimeInterval) throws -> [simd_float4x4]
     {
         guard seconds.isFinite else { throw USDZImportError.invalidSourceMetadata }
         let translation = translations.interval(seconds, trackCount: trackCount)
         let rotation = rotations.interval(seconds, trackCount: trackCount)
         let scale = scales.interval(seconds, trackCount: trackCount)
         var transforms: [simd_float4x4] = []
-        var palette: [simd_float4x4] = []
         transforms.reserveCapacity(jointCount)
-        palette.reserveCapacity(jointCount)
         for joint in joints
         {
             var matrix = joint.restTransform.matrix
@@ -232,11 +244,21 @@ public struct USDZSkeletalRig: Codable, Sendable
                 matrix.columns.2 *= s.z
                 matrix.columns.3 = SIMD4(p.x, p.y, p.z, 1)
             }
-            if let parent = joint.parent { matrix = transforms[parent] * matrix }
             transforms.append(matrix)
-            palette.append(matrix * joint.inverseBindTransform.matrix)
         }
-        return palette
+        return transforms
+    }
+
+    /// Samples local TRS first and evaluates the hierarchy before applying inverse binds.
+    public func jointMatrices(at seconds: TimeInterval) throws -> [simd_float4x4]
+    {
+        var transforms = try localJointTransforms(at: seconds)
+        for (index, joint) in joints.enumerated()
+        {
+            if let parent = joint.parent { transforms[index] = transforms[parent] * transforms[index] }
+        }
+        for index in joints.indices { transforms[index] = transforms[index] * joints[index].inverseBindTransform.matrix }
+        return transforms
     }
 
     private enum CodingKeys: String, CodingKey

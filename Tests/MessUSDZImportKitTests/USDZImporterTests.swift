@@ -648,7 +648,21 @@ struct USDZImporterTests
             encoder.userInfo[USDZSkeletalRig.encodePackedSamples] = packed
             let data = try encoder.encode(rig)
             let restored = try PropertyListDecoder().decode(USDZSkeletalRig.self, from: data)
-            #expect(try restored.jointMatrices(at: 0.5) == rig.jointMatrices(at: 0.5))
+            let references = restored.jointReferences
+            let local = try restored.localJointTransforms(at: 0.5)
+            let palette = try rig.jointMatrices(at: 0.5)
+            #expect(try restored.jointMatrices(at: 0.5) == palette)
+            #expect(references.count == rig.jointCount)
+            #expect(local.count == rig.jointCount)
+            var global: [simd_float4x4] = []
+            for (index, joint) in references.enumerated()
+            {
+                let parent = joint.parent.map { global[$0] } ?? matrix_identity_float4x4
+                global.append(parent * local[index])
+                #expect(global[index] * joint.inverseBindTransform == palette[index])
+                #expect(joint.localReferenceTransform == rig.joints[index].restTransform.matrix)
+            }
+            #expect(throws: USDZImportError.self) { try restored.localJointTransforms(at: .nan) }
             var fields = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
             var translations = try #require(fields["translations"] as? [String: Any])
             #expect((translations["valuesLE"] is Data) == packed)

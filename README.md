@@ -47,6 +47,16 @@ Parts with the same non-nil `sharedBindGeometryID` in a result share immutable g
 
 Static imports, detector-rank scenes, differing references, mesh or material overrides and per-slot facial targets use the ordinary import path.
 
+## Local joint motion in 1.5.0
+
+Read `rig.jointReferences` once when binding a different skeleton. Each entry
+contains its parent index, local reference transform and inverse bind transform.
+`try rig.localJointTransforms(at: seconds)` returns the sampled parent-relative
+pose in that same order, including unanimated joints. Apply parent transforms
+before inverse binds and keep the rig's world placement separate. Use the same
+capture clock and visibility as the original rig. These accessors work with
+existing encoded rigs and require no additional source files.
+
 ## Photo Heads and animated clothing in 1.3.1
 
 Creator's Baked Animation and MOCAP SCENE exports can contain animated Photo Heads. Each scene slot binds its own facial weights to its rig. Use `includeBlendShapeAnimation: true` to retain animation only when sparse targets are present. This avoids loading all joint tracks for a scene with no sparse animation.
