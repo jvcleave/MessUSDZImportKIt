@@ -12,8 +12,8 @@
   ],
   "minimumMacOS": "15.6",
   "sourceSHA256": {
-    "Native/Bridge/MessUSDNative.cpp": "b604c6fcef7218e789ebaa443670f8178606fef5c72fd86d659419e1bcae5530",
-    "Native/include/MessUSDNative.h": "960e87dbba14657fdb8956ea505de8aa5bf3ee5ce7a99a4e0fc7cbef45b9530e"
+    "Native/Bridge/MessUSDNative.cpp": "dca8a3d370f4be38ed7171240e087de2d78cbf27e12b5f70899ee78bbb4b5e67",
+    "Native/include/MessUSDNative.h": "3bd0d5a6efb63c9d7abcd720856baba6ace7d7c5bd7481d493f8940dbe4815b2"
   },
   "artifacts": {
     "Native/Artifacts/MessUSDNative.xcframework/Info.plist": {
@@ -32,10 +32,10 @@
       "symlink": "Versions/Current/Resources"
     },
     "Native/Artifacts/MessUSDNative.xcframework/macos-arm64/MessUSDNative.framework/Versions/A/Headers/MessUSDNative.h": {
-      "sha256": "960e87dbba14657fdb8956ea505de8aa5bf3ee5ce7a99a4e0fc7cbef45b9530e"
+      "sha256": "3bd0d5a6efb63c9d7abcd720856baba6ace7d7c5bd7481d493f8940dbe4815b2"
     },
     "Native/Artifacts/MessUSDNative.xcframework/macos-arm64/MessUSDNative.framework/Versions/A/MessUSDNative": {
-      "sha256": "4bca32444b0880ad0160def5e4544fcc9f7bab652f6d56d78b84e2da7fa1c32c"
+      "sha256": "9cae055c76d51c3080959aa4445df4ef7c6be59ffe8a10a3da4d9a64e118c138"
     },
     "Native/Artifacts/MessUSDNative.xcframework/macos-arm64/MessUSDNative.framework/Versions/A/Modules/module.modulemap": {
       "sha256": "dd0b0ecf91fac85c00da290a235766c1ec4f6c081cc6df04727d20952a9713d6"
@@ -65,7 +65,7 @@
       "sha256": "710bd2f2725c8e071c01d7506a3da529562eacccb7a10fd7969899696009aa76"
     },
     "Native/Artifacts/MessUSDTBB.xcframework/macos-arm64/MessUSDTBB.framework/Versions/A/MessUSDTBB": {
-      "sha256": "d16e5f910927f6cd43ea696f991778e79e77604f000c2a636d86ed84bfbb9d18"
+      "sha256": "23881cba2fca9edabc7e62768a979eb122d4dd281f7ec475525d78da2f4405be"
     },
     "Native/Artifacts/MessUSDTBB.xcframework/macos-arm64/MessUSDTBB.framework/Versions/A/Modules/module.modulemap": {
       "sha256": "37cc916a04124ac74cea613b214350f4ed66d2436c9a17ea27718f8864fdd016"

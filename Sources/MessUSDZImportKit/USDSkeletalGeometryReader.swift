@@ -199,6 +199,37 @@ struct USDSkeletalGeometryReader
         return ReferencePose(skin: skin, positions: posedPositions, normals: posedNormals, worldTransform: prepared.worldTransform, rigBytes: rigBytes)
     }
 
+    /// A masked slot has no MDLMesh to drive readReferencePose. Resolve its
+    /// own animation from the skeleton and charge it to the same decode budget.
+    mutating func readSharedRigs(_ cast: USDSharedCast, remainingBytes: Int) throws -> Int
+    {
+        let template = USDSharedCast.template + "/Rig"
+        guard mocapVisibility.count == cast.slotCount, preparedRigs[template]?.animation != nil,
+              Set(mocapVisibility.values.compactMap(\.trackID)).count == cast.slotCount,
+              let reference = asset.object(atPath: template) as? MDLSkeleton
+        else { throw USDZImportError.invalidGeometry(template) }
+        var bytes = 0
+        for slot in mocapVisibility.keys.sorted() where slot != USDSharedCast.template
+        {
+            try Task.checkCancellation()
+            let path = slot + "/Rig"
+            guard let skeleton = asset.object(atPath: path) as? MDLSkeleton,
+                  skeleton.jointPaths == reference.jointPaths,
+                  let binding = skeleton.components.first(where: { $0 is MDLAnimationBindComponent }) as? MDLAnimationBindComponent,
+                  let animation = binding.jointAnimation as? MDLPackedJointAnimation,
+                  animation.name == path + "/Motion"
+            else { throw USDZImportError.invalidGeometry(path) }
+            let rig = try prepareRig(
+                skeleton, map: jointMaps[path], animationPath: animation.name, animation: animation,
+                jointIndices: Self.indicesByPath(skeleton.jointPaths), duration: asset.endTime - start,
+                remainingBytes: remainingBytes - bytes
+            )
+            preparedRigs[path] = rig
+            bytes += rig.byteCount
+        }
+        return bytes
+    }
+
     private func prepareRig(
         _ skeleton: MDLSkeleton,
         map: USDZSkeleton.JointMap?,

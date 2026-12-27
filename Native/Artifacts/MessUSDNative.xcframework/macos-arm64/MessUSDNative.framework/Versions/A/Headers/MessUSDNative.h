@@ -58,6 +58,10 @@ __attribute__((visibility("default"))) MUSDResult MUSDInspectPlayback(const char
 /// Checks the composed Creator scene metadata before flattening or baking.
 /// For a rejected scene the result is empty and status identifies the reason.
 __attribute__((visibility("default"))) MUSDResult MUSDPrepareCheckingMocap(const char *filePath, const char *resourcePath, const char *geometryPath, size_t maximumBytes, size_t maximumGeometryBytes, MUSDMocapStatus *status);
+/// When slots share one Human, retain one mesh and every rig in castPath. Zero slots uses the normal path.
+__attribute__((visibility("default"))) MUSDResult MUSDPrepareAnimated(const char *filePath, const char *resourcePath, const char *geometryPath,
+                       size_t maximumBytes, size_t maximumGeometryBytes, MUSDMocapStatus *status,
+                       const char *castPath, size_t *castSize);
 /// Writes an authored USDA layer as USDC. The caller owns the staged destination.
 __attribute__((visibility("default"))) MUSDResult MUSDWriteBinaryLayer(const char *text, const char *resourcePath, const char *destination);
 /// Packages a generated USDA layer and staged indexed PNG/JPEG images in a private workspace.

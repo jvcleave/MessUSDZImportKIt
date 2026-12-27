@@ -8,15 +8,19 @@ public actor USDZImporter
     private let fileAccess: any USDZFileAccess
     private let limits: USDZImportLimits
     private let requiresCompactMocapScenes: Bool
+    private let shareMocapGeometry: Bool
     private let reader = USDStageReader()
     private let extractor = USDGeometryExtractor()
 
     /// When requested, reject older Creator MOCAP SCENE exports before geometry preparation.
-    public init(fileAccess: any USDZFileAccess, limits: USDZImportLimits = .standard, requiresCompactMocapScenes: Bool = false)
+    /// With skeletal animation enabled, shareMocapGeometry returns one bind mesh
+    /// per common surface. Hosts must evaluate each rig even for its first frame.
+    public init(fileAccess: any USDZFileAccess, limits: USDZImportLimits = .standard, requiresCompactMocapScenes: Bool = false, shareMocapGeometry: Bool = false)
     {
         self.fileAccess = fileAccess
         self.limits = limits
         self.requiresCompactMocapScenes = requiresCompactMocapScenes
+        self.shareMocapGeometry = shareMocapGeometry
     }
 
     /// When texture pixels are omitted, authored material/map metadata remains
@@ -75,7 +79,8 @@ public actor USDZImporter
                 includeMappedSkeletons: includeMappedSkeletons,
                 includeCameras: includeCameras,
                 requiresCompactMocapScenes: requiresCompactMocapScenes,
-                includeSkeletalAnimation: includeSkeletalAnimation || includeBlendShapeAnimation
+                includeSkeletalAnimation: includeSkeletalAnimation || includeBlendShapeAnimation,
+                shareMocapGeometry: shareMocapGeometry && includeSkeletalAnimation
             )
             issues = description.issues
             stage = .geometry
@@ -83,7 +88,7 @@ public actor USDZImporter
             let animate = includeSkeletalAnimation || (includeBlendShapeAnimation && description.meshes.values.contains { $0.blendShapes != nil })
             let extraction = try await extractor.extractManagedModel(
                 sourceURL: description.geometryURL,
-                skeletalSourceURL: animate || includeMappedSkeletons || !description.meshRegions.isEmpty ? sourceURL : nil,
+                skeletalSourceURL: animate || includeMappedSkeletons || !description.meshRegions.isEmpty ? (description.sharedCast?.url ?? sourceURL) : nil,
                 includeSkeletalAnimation: animate,
                 description: description,
                 limits: limits
@@ -290,6 +295,8 @@ public actor USDZImporter
                 nodes.append(USDZNode(id: node.id, parentID: node.parentID, name: name, sourcePath: node.nativePath, attribution: description.meshAttributions[sourcePath] ?? [], isEnabled: isEnabled, localTransform: node.localTransform, parts: parts))
             }
             try Task.checkCancellation()
+            if let cast = description.sharedCast
+            { nodes = try cast.bind(nodes, rigs: extraction.skeletalRigs, maximumNodes: limits.maximumNodes) }
             return USDZImportResult(
                 sourceFileName: sourceURL.lastPathComponent,
                 defaultPrimDisplayName: description.defaultPrimDisplayName,

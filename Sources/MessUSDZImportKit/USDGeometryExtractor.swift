@@ -209,7 +209,7 @@ actor USDGeometryExtractor
                             else { throw USDZImportError.invalidGeometry(mesh.name) }
                             let positions = try animated?.positions ?? Self.readVectors(mesh: mesh, name: MDLVertexAttributePosition)
                             let normals: [SIMD3<Float>]?
-                            if let animated { normals = animated.normals }
+                            if let animated { normals = description.sharedCast == nil ? animated.normals : animated.skin.normals }
                             else if mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeNormal, as: .float3) != nil
                             { normals = try Self.readVectors(mesh: mesh, name: MDLVertexAttributeNormal) }
                             else { normals = nil }
@@ -231,7 +231,7 @@ actor USDGeometryExtractor
                             }
                             let coordinates = try Self.readTextureCoordinates(mesh)
                             let normalizedPositions: [SIMD3<Float>]
-                            if let animated { normalizedPositions = animated.positions }
+                            if let animated { normalizedPositions = description.sharedCast == nil ? animated.positions : animated.skin.positions }
                             else
                             {
                                 var values: [SIMD3<Float>] = []
@@ -285,7 +285,7 @@ actor USDGeometryExtractor
                                     {
                                         if indexOffset.isMultiple(of: 1024) { try Task.checkCancellation() }
                                         let world: SIMD4<Float>
-                                        if let animated { world = animated.worldTransform * SIMD4(positions[Int(index)], 1) }
+                                        if let animated { world = animated.worldTransform * SIMD4(normalizedPositions[Int(index)], 1) }
                                         else
                                         {
                                             let sourceWorldPosition = sourceWorldTransform * SIMD4<Float>(positions[Int(index)], 1)
@@ -364,6 +364,13 @@ actor USDGeometryExtractor
             try visit(object, parentID: nil, parentWorldTransform: matrix_identity_float4x4, depth: 0)
         }
         try Task.checkCancellation()
+        if let cast = description.sharedCast
+        {
+            guard let bytes = try skeletalReader?.readSharedRigs(cast, remainingBytes: limits.maximumDecodedBytes - geometryByteCount)
+            else { throw USDZImportError.invalidGeometry(USDSharedCast.template) }
+            geometryByteCount += bytes
+            for slot in description.mocapVisibility.keys { usedRigs.insert(slot + "/Rig") }
+        }
         for path in description.cameraLenses.keys.sorted() where cameras[path] == nil
         {
             issues.append(USDZImportIssue(stage: .geometry, sourcePath: path, disposition: .sceneContentSkipped, reason: .unsupportedContent("no usable camera transform was extracted")))

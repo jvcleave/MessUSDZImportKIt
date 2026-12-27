@@ -63,7 +63,11 @@ public struct USDZMeshPart: Sendable
     /// An authored binding may point to unresolvedMaterials. Nil means no safe binding was established.
     public let materialPath: String?
     public let isDoubleSided: Bool
-    /// Start-pose geometry. For skinned parts this is in the rig's skeleton
+    /// Equal IDs within one result identify the same immutable bind mesh and
+    /// vertex influences. Each skin still names its own skeleton.
+    public internal(set) var sharedBindGeometryID: UUID?
+    /// Start pose, or bind pose when sharedBindGeometryID is present.
+    /// For skinned parts this is in the rig's skeleton
     /// space, and uses the clip or skeleton's world transform instead of the
     /// node transform.
     public let geometry: USDZMesh

@@ -50,6 +50,7 @@ struct USDMeshDescription: Sendable
 struct USDStageDescription: Sendable
 {
     let geometryURL: URL
+    let sharedCast: USDSharedCast?
     let metadata: USDZSourceMetadata
     let materials: [String: USDZMaterial]
     let unresolvedMaterials: [String: USDZUnresolvedMaterial]
@@ -263,10 +264,12 @@ actor USDStageReader
         includeMappedSkeletons: Bool = false,
         includeCameras: Bool = false,
         requiresCompactMocapScenes: Bool = false,
-        includeSkeletalAnimation: Bool = false
+        includeSkeletalAnimation: Bool = false,
+        shareMocapGeometry: Bool = false
     ) async throws -> USDStageDescription
     {
-        let (data, bakedPaths) = try await USDLayerReader.prepare(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, requiresCompactMocapScenes: requiresCompactMocapScenes)
+        let (data, bakedPaths, sharedCast) = try await USDLayerReader.prepare(sourceURL: sourceURL, geometryURL: geometryURL, limits: limits, requiresCompactMocapScenes: requiresCompactMocapScenes, shareMocapGeometry: shareMocapGeometry)
+        if sharedCast != nil, bakedPaths.isEmpty { throw USDZImportError.invalidGeometry(USDSharedCast.template) }
         var lexer = Lexer(bytes: Array(data))
         var stage: [String: Value] = [:]
         var provenance: [String: Value] = [:]
@@ -1015,6 +1018,7 @@ actor USDStageReader
         }
         return USDStageDescription(
             geometryURL: bakedPaths.isEmpty ? sourceURL : geometryURL,
+            sharedCast: sharedCast,
             metadata: USDZSourceMetadata(metersPerUnit: unit, upAxis: axis, sampleTime: start / rate),
             materials: materials,
             unresolvedMaterials: unresolvedMaterials,

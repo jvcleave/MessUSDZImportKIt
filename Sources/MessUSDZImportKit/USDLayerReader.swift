@@ -72,20 +72,29 @@ public enum USDLayerReader
         }
     }
 
-    static func prepare(sourceURL: URL, geometryURL: URL, limits: USDZImportLimits, requiresCompactMocapScenes: Bool) async throws -> (Data, Set<String>)
+    static func prepare(sourceURL: URL, geometryURL: URL, limits: USDZImportLimits, requiresCompactMocapScenes: Bool, shareMocapGeometry: Bool) async throws -> (Data, Set<String>, USDSharedCast?)
     {
         try await read
         { resourcePath in
             var status = MUSDMocapAccepted
-            var result = requiresCompactMocapScenes
-                ? MUSDPrepareCheckingMocap(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes, &status)
-                : MUSDPrepare(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes)
+            let castURL = geometryURL.deletingLastPathComponent().appendingPathComponent("cast.usdc")
+            var slotCount = 0
+            var result = withUnsafeMutablePointer(to: &status)
+            { pointer in
+                if shareMocapGeometry
+                {
+                    return MUSDPrepareAnimated(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes, requiresCompactMocapScenes ? pointer : nil, castURL.path, &slotCount)
+                }
+                if requiresCompactMocapScenes
+                { return MUSDPrepareCheckingMocap(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes, pointer) }
+                return MUSDPrepare(sourceURL.path, resourcePath, geometryURL.path, limits.maximumStageBytes, limits.maximumGeometryFileBytes)
+            }
             defer { MUSDRelease(result) }
             if status == MUSDMocapRequiresReexport { throw USDZImportError.requiresMocapSceneReexport }
             if status == MUSDMocapUnsupportedVersion { throw USDZImportError.unsupportedContent("unrecognized Creator MOCAP SCENE version") }
             let text = try takeText(&result)
             let bakedPaths = Set(result.bakedMeshPaths.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [])
-            return (text, bakedPaths)
+            return (text, bakedPaths, slotCount > 0 ? USDSharedCast(url: castURL, slotCount: slotCount) : nil)
         }
     }
 

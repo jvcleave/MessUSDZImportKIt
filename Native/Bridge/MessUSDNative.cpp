@@ -7,6 +7,9 @@
 #include <pxr/usd/sdf/zipFile.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usd/stagePopulationMask.h>
+#include <pxr/usd/usd/variantSets.h>
+#include <pxr/usd/usdSkel/skeleton.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usdGeom/camera.h>
@@ -77,8 +80,19 @@ static void normalizeHiddenSlotScale(const UsdSkelAnimation &animation, double t
     value = VtValue(scales);
 }
 
+static size_t stagedBytes(const char *path, size_t limit, size_t staged = 0) {
+    struct stat info = {};
+    if (stat(path, &info) != 0 || info.st_size <= 0)
+        throw std::runtime_error("Could not inspect the prepared geometry.");
+    const auto bytes = static_cast<size_t>(info.st_size);
+    if (bytes > limit - staged)
+        throw std::runtime_error("Prepared geometry requires " + std::to_string(staged + bytes) +
+                                 " bytes. Import limit is " + std::to_string(limit) + " bytes.");
+    return bytes;
+}
+
 static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPath,
-                            size_t maximumGeometryBytes) {
+                            size_t maximumGeometryBytes, size_t staged) {
     bool hasRig = false;
     source->Traverse(SdfPath::AbsoluteRootPath(), [&source, &hasRig](const SdfPath &path) {
         if (auto prim = source->GetPrimAtPath(path)) {
@@ -237,9 +251,7 @@ static std::string bakePose(const SdfLayerRefPtr &source, const char *geometryPa
     tbb::task_arena writeArena(1, 1);
     const bool exported = writeArena.execute([&] { return frozen->GetRootLayer()->Export(geometryPath); });
     if (!exported) throw std::runtime_error("OpenUSD could not write the prepared geometry.");
-    struct stat info = {};
-    if (stat(geometryPath, &info) != 0 || info.st_size < 0 || static_cast<size_t>(info.st_size) > maximumGeometryBytes)
-        throw std::runtime_error("The prepared geometry exceeds the import capacity.");
+    stagedBytes(geometryPath, maximumGeometryBytes, staged);
     return paths;
 }
 
@@ -343,7 +355,11 @@ MUSDResult MUSDReadMocapCamera(const char *filePath, const char *resourcePath, M
         registerSchemas(resourcePath);
         TfErrorMark errors;
         const SdfPath path("/" MUSD_MOCAP_ROOT_NAME "/SourceCamera");
-        UsdStagePopulationMask mask;
+        auto hasCompositionEdits = [](const SdfPrimSpecHandle &spec) {
+        return spec->HasInheritPaths() || spec->HasSpecializes() || spec->HasPayloads() ||
+               spec->HasVariantSetNames() || !spec->GetVariantSelections().empty();
+    };
+    UsdStagePopulationMask mask;
         mask.Add(path);
         const auto stage = UsdStage::OpenMasked(filePath, mask);
         if (!stage) return failure("OpenUSD could not open the source camera stage.");
@@ -447,8 +463,89 @@ MUSDResult MUSDInspectPlayback(const char *filePath, const char *resourcePath, s
     }
 }
 
+// Only Creator's direct, unmodified references can share a bind mesh. Reject
+// stronger mesh/rig edits, variants, material overrides and other composition
+// arcs before masking anything. The ordinary importer handles those archives.
+static size_t maskSharedCast(const UsdStageRefPtr &stage) {
+    const auto root = stage->GetDefaultPrim();
+    if (!root || root.GetPath() != SdfPath("/" MUSD_MOCAP_ROOT_NAME) || root.GetTypeName() != TfToken("Xform") ||
+        checkMocapSampling(root) != MUSDMocapAccepted ||
+        root.GetCustomDataByKey(TfToken(MUSD_MOCAP_VERSION_KEY)).IsEmpty() ||
+        !stage->GetRootLayer()->GetSubLayerPaths().empty()) return 0;
+    for (auto prim : stage->GetPseudoRoot().GetChildren()) if (prim != root) return 0;
+    const auto layer = stage->GetRootLayer();
+    auto hasCompositionEdits = [](const SdfPrimSpecHandle &spec) {
+        return spec->HasInheritPaths() || spec->HasSpecializes() || spec->HasPayloads() ||
+               spec->HasVariantSetNames() || !spec->GetVariantSelections().empty();
+    };
+    UsdStagePopulationMask mask;
+    SdfPrimSpecHandle human;
+    size_t slots = 0;
+    bool hasFirst = false;
+    for (auto slot : root.GetChildren()) {
+        if (!isMocapSlot(slot, root)) {
+            if (slot.GetName() != TfToken("SourceCamera") && slot.GetName() != TfToken("SourceAudio")) return 0;
+            mask.Add(slot.GetPath());
+            continue;
+        }
+        // Detector-rank exports use start-pose centering. Preserve that contract.
+        const auto track = slot.GetAttribute(TfToken("mocap:trackID"));
+        if (!track || !track.HasAuthoredValueOpinion() ||
+            !UsdGeomImageable(slot).GetVisibilityAttr().GetNumTimeSamples()) return 0;
+        const auto specs = slot.GetPrimStack();
+        if (specs.size() != 2 || specs[0]->GetLayer() != layer ||
+            specs[1]->GetPath() != SdfPath("/Human") || (human && human != specs[1]) ||
+            slot.IsInstance() || !slot.GetVariantSets().GetNames().empty()) return 0;
+        human = specs[1];
+        const auto spec = specs[0];
+        const auto refs = spec->GetReferenceList().GetAppliedItems();
+        if (hasCompositionEdits(spec) || refs.size() != 1 || refs[0].GetAssetPath() != "Human.usdc" ||
+            refs[0].GetPrimPath() != SdfPath("/Human") || !refs[0].GetLayerOffset().IsIdentity() ||
+            spec->GetNameChildren().size() != 1) return 0;
+        for (const auto &property : spec->GetProperties()) {
+            const auto name = property->GetName();
+            if (name != "mocap:bodySlot" && name != "mocap:trackID" &&
+                name != "mocap:hasDetection" && name != "mocap:confidence" && name != "visibility") return 0;
+        }
+        const auto rigPath = slot.GetPath().AppendChild(TfToken("Rig"));
+        const auto rig = layer->GetPrimAtPath(rigPath);
+        const auto motionPath = rigPath.AppendChild(TfToken("Motion"));
+        const auto motion = layer->GetPrimAtPath(motionPath);
+        if (!rig || rig->GetSpecifier() != SdfSpecifierOver || rig->GetNameChildren().size() != 1 || rig->HasReferences() || hasCompositionEdits(rig) ||
+            !motion || !motion->GetNameChildren().empty() || motion->HasReferences() || hasCompositionEdits(motion) ||
+            !stage->GetPrimAtPath(rigPath).IsA<UsdSkelSkeleton>() ||
+            !stage->GetPrimAtPath(motionPath).IsA<UsdSkelAnimation>()) return 0;
+        for (const auto &property : rig->GetProperties())
+            if (property->GetName() != "skel:animationSource") return 0;
+        SdfPathVector targets;
+        auto binding = stage->GetPrimAtPath(rigPath).GetRelationship(TfToken("skel:animationSource"));
+        if (!binding || !binding.GetTargets(&targets) || targets.size() != 1 || targets[0] != motionPath) return 0;
+        if (slot.GetName() == TfToken("Mesh_01")) {
+            hasFirst = true;
+            mask.Add(slot.GetPath());
+            bool hasMesh = false;
+            for (const auto &prim : UsdPrimRange(slot)) {
+                if (!prim.IsA<UsdGeomMesh>()) continue;
+                hasMesh = true;
+                auto api = UsdSkelBindingAPI(prim);
+                SdfPathVector paths;
+                if (prim.GetPath().HasPrefix(rigPath) || !api.GetSkeletonRel().GetTargets(&paths) || paths.size() != 1 || paths[0] != rigPath ||
+                    api.GetBlendShapeTargetsRel().HasAuthoredTargets()) return 0;
+            }
+            if (!hasMesh) return 0;
+        } else {
+            mask.Add(rigPath);
+        }
+        ++slots;
+    }
+    if (!hasFirst || slots < 2) return 0;
+    stage->SetPopulationMask(mask);
+    return slots;
+}
+
 static MUSDResult prepare(const char *filePath, const char *resourcePath, const char *geometryPath,
-                          size_t maximumBytes, size_t maximumGeometryBytes, MUSDMocapStatus *mocapStatus = nullptr) {
+                          size_t maximumBytes, size_t maximumGeometryBytes, MUSDMocapStatus *mocapStatus = nullptr,
+                          const char *castPath = nullptr, size_t *castSize = nullptr) {
     try {
         if (!filePath || !resourcePath || maximumBytes == 0) return failure("Invalid native reader arguments.");
         registerSchemas(resourcePath);
@@ -462,14 +559,21 @@ static MUSDResult prepare(const char *filePath, const char *resourcePath, const 
             *mocapStatus = checkMocapSampling(stage->GetDefaultPrim());
             if (*mocapStatus != MUSDMocapAccepted) return {};
         }
+        if (castPath) *castSize = maskSharedCast(stage);
         auto layer = stage->Flatten();
+        size_t staged = 0;
+        if (castPath && *castSize) {
+            tbb::task_arena arena(1, 1);
+            if (!layer || !arena.execute([&] { return layer->Export(castPath); }))
+                return failure("Could not write shared capture rigs.");
+            staged = stagedBytes(castPath, maximumGeometryBytes);
+        }
         std::string bakedPaths;
-        if (layer && geometryPath) bakedPaths = bakePose(layer, geometryPath, maximumGeometryBytes);
+        if (layer && geometryPath) bakedPaths = bakePose(layer, geometryPath, maximumGeometryBytes, staged);
         if (layer) {
-            // Model I/O reads skinning and joint animation from the original
-            // archive. After the pose bake, the private validation layer needs
-            // only the animation prim and its bindings. Public flattening keeps
-            // the authored joint samples.
+            // Model I/O reads skinning and joint animation from the source
+            // archive or projected cast. The private validation layer only needs
+            // the animation prim and bindings. Public flattening retains samples.
             SdfChangeBlock changes;
             layer->Traverse(SdfPath::AbsoluteRootPath(), [&layer, geometryPath](const SdfPath &path) {
                 if (!path.IsPrimPath()) return;
@@ -511,6 +615,13 @@ static MUSDResult prepare(const char *filePath, const char *resourcePath, const 
     } catch (...) {
         return failure("The native USD reader failed.");
     }
+}
+
+MUSDResult MUSDPrepareAnimated(const char *filePath, const char *resourcePath, const char *geometryPath,
+                               size_t maximumBytes, size_t maximumGeometryBytes, MUSDMocapStatus *status,
+                               const char *castPath, size_t *castSize) {
+    if (!geometryPath || !maximumGeometryBytes || !castPath || !castSize) return failure("Invalid capture staging arguments.");
+    return prepare(filePath, resourcePath, geometryPath, maximumBytes, maximumGeometryBytes, status, castPath, castSize);
 }
 
 MUSDResult MUSDFlatten(const char *filePath, const char *resourcePath, size_t maximumBytes) {

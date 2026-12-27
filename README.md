@@ -5,7 +5,7 @@ Import local USDZ files as immutable, `Sendable` Swift values for meshes, scene 
 ## Install
 
 Requires Apple Silicon, macOS 15.6+, and Swift 6.2+. OpenUSD is bundled.
-Add the package in Xcode or SwiftPM with a minimum version of `1.3.1` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
+Add the package in Xcode or SwiftPM with a minimum version of `1.4.0` and link the `MessUSDZImportKit` product. [Package URL](https://github.com/jvcleave/MessUSDZImportKIt.git)
 
 ## Import
 
@@ -38,6 +38,14 @@ The importer uses `.standard` limits by default. Pass `.maps` for larger assets 
 - Find mesh `parts` in `nodes`. Look up `materialPath` in `materials` or `unresolvedMaterials` by `path`, and each texture binding’s `archivePath` in `images`. The scene uses meters and a right-handed Y-up frame, with bottom-left UVs and top-left RGBA8 rows. [Result types](Sources/MessUSDZImportKit/USDZImportTypes.swift)
 - Use `skin.skeletonPath` to find a rig or skeleton and apply its `worldTransform`. Sample a rig’s `jointMatrices(at:)` in seconds from the authored start. [Skeletal animation](Sources/MessUSDZImportKit/USDZSkeletalAnimation.swift)
 - Check `completeness` and `issues` for skipped content or unresolved materials by source path. Region diagnostics appear in `regionIssues`. Failures, including files with no usable triangles, throw `USDZImportFailure` with the stage and collected issues. Cancellation throws `CancellationError`.
+
+## Shared tracked captures in 1.4.0
+
+For animated playback, initialize `USDZImporter` with `shareMocapGeometry: true` and request `includeSkeletalAnimation: true`. The importer verifies compact tracked Creator references before flattening. It prepares one Human and retains all slot rigs, camera data when requested, track IDs and visibility. Unique mesh data and rig data share the existing import budgets.
+
+Parts with the same non-nil `sharedBindGeometryID` in a result share immutable geometry, material bindings and skin weights. Their geometry and bounds use the bind pose. Evaluate each part through its own `skin.skeletonPath` from the first frame, using `USDZMocapFrameClock` to sample poses and visibility together. Vertex and triangle counts describe prepared geometry. Logical parts remain individually addressable in `nodes`.
+
+Static imports, detector-rank scenes, differing references, mesh or material overrides and per-slot facial targets use the ordinary import path.
 
 ## Photo Heads and animated clothing in 1.3.1
 
