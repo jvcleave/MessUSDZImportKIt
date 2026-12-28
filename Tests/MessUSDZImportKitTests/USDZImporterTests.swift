@@ -375,6 +375,29 @@ struct USDZImporterTests
         #expect(result.completeness == .complete && !result.images.isEmpty)
     }
 
+    @Test func exportMemberIsBoundedAndIndependentOfTextureLoading() async throws
+    {
+        let url = try #require(Bundle.module.url(forResource: "map-appearance", withExtension: "usdz", subdirectory: "Fixtures"))
+        func read(_ name: String, limit: Int) async throws -> Data?
+        {
+            let request = USDZExportMember(name: name, maximumBytes: limit)
+            let importer = USDZImporter(fileAccess: FixtureFiles(), limits: .maps, exportMember: request)
+            return try await importer.importFile(url, loadTextureImages: false).exportMemberData
+        }
+        let member = try #require(try await read("model1.usda", limit: 2297))
+        #expect(member.count == 2297 && member.starts(with: Data("#usda".utf8)))
+        #expect(try await read("absent.usda", limit: 1) == nil)
+        do
+        {
+            _ = try await read("model1.usda", limit: 2296)
+            Issue.record("Oversized member admitted")
+        }
+        catch let failure as USDZImportFailure
+        {
+            guard case .capacityExceeded = failure.reason else { throw failure }
+        }
+    }
+
     @Test func preservesExportedMapColorsOpacityUnlitAndSampler() async throws
     {
         let url = try #require(Bundle.module.url(forResource: "map-appearance", withExtension: "usdz", subdirectory: "Fixtures"))

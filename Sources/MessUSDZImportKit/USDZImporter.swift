@@ -9,14 +9,16 @@ public actor USDZImporter
     private let limits: USDZImportLimits
     private let requiresCompactMocapScenes: Bool
     private let shareMocapGeometry: Bool
+    private let exportMember: USDZExportMember?
     private let reader = USDStageReader()
     private let extractor = USDGeometryExtractor()
 
     /// When requested, reject older Creator MOCAP SCENE exports before geometry preparation.
     /// With skeletal animation enabled, shareMocapGeometry returns one bind mesh
     /// per common surface. Hosts must evaluate each rig even for its first frame.
-    public init(fileAccess: any USDZFileAccess, limits: USDZImportLimits = .standard, requiresCompactMocapScenes: Bool = false, shareMocapGeometry: Bool = false)
+    public init(fileAccess: any USDZFileAccess, limits: USDZImportLimits = .standard, requiresCompactMocapScenes: Bool = false, shareMocapGeometry: Bool = false, exportMember: USDZExportMember? = nil)
     {
+        self.exportMember = exportMember
         self.fileAccess = fileAccess
         self.limits = limits
         self.requiresCompactMocapScenes = requiresCompactMocapScenes
@@ -155,6 +157,12 @@ public actor USDZImporter
             var images: [String: USDZImage] = [:]
             var failedImages: [String: USDZImportError] = [:]
             var byteCount = extraction.geometryByteCount
+            var exportMemberData: Data?
+            if let exportMember, description.exportMetadataJSON != nil
+            {
+                exportMemberData = try exportMember.read(archive, remainingBytes: limits.maximumDecodedBytes - byteCount)
+                byteCount += exportMemberData?.count ?? 0
+            }
             var materials = description.materials
             var unresolvedMaterials = description.unresolvedMaterials
             for material in description.materials.values.sorted(by: { $0.path < $1.path }) where loadTextureImages
@@ -304,6 +312,7 @@ public actor USDZImporter
                 author: description.author,
                 license: description.license,
                 exportMetadataJSON: description.exportMetadataJSON,
+                exportMemberData: exportMemberData,
                 sourceMetadata: description.metadata,
                 nodes: nodes,
                 cameras: extraction.cameras,

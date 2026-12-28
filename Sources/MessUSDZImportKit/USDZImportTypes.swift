@@ -225,6 +225,8 @@ public struct USDZImportResult: Sendable
     public let author: String?
     public let license: String?
     public let exportMetadataJSON: Data?
+    /// The requested root member, if the stage has export metadata and the member exists.
+    public let exportMemberData: Data?
     public let sourceMetadata: USDZSourceMetadata
     public let nodes: [USDZNode]
     public let cameras: [USDZCamera]

@@ -33,6 +33,15 @@ Imports default to the authored start pose with decoded textures. [Importer API]
 
 The importer uses `.standard` limits by default. Pass `.maps` for larger assets or supply custom limits. [USDZImportLimits](Sources/MessUSDZImportKit/USDZImportLimits.swift)
 
+## Optional export member on main
+
+Pass `exportMember: USDZExportMember(name: "paths.usda", maximumBytes: limit)`
+to the importer to retrieve one root file from an archive with export
+metadata. `result.exportMemberData` is available even with image loading
+disabled. Missing metadata or a missing member yields nil. Duplicate entries,
+invalid checksums and oversized payloads fail import. The caller validates
+the declaration and content. This API is newer than 1.5.0.
+
 ## Results
 
 - Find mesh `parts` in `nodes`. Look up `materialPath` in `materials` or `unresolvedMaterials` by `path`, and each texture binding’s `archivePath` in `images`. The scene uses meters and a right-handed Y-up frame, with bottom-left UVs and top-left RGBA8 rows. [Result types](Sources/MessUSDZImportKit/USDZImportTypes.swift)
