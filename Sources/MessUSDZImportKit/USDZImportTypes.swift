@@ -115,7 +115,6 @@ public struct USDZMeshPart: Sendable
         let selectedSkin: USDZMeshSkin?
         if let skin
         {
-            guard skin.blendShapes == nil else { throw USDZImportError.unsupportedContent("partial blend shape mesh") }
             let lanes = skin.influencesPerVertex
             guard skin.positions.count == geometry.vertexCount, skin.normals.count == geometry.vertexCount,
                   (1 ... 32).contains(lanes), skin.influences.count == geometry.vertexCount * lanes
@@ -133,7 +132,8 @@ public struct USDZMeshPart: Sendable
                 positions: sourceVertices.map { skin.positions[$0] },
                 normals: sourceVertices.map { skin.normals[$0] },
                 influencesPerVertex: lanes,
-                influences: influences
+                influences: influences,
+                blendShapes: try skin.blendShapes?.selectingVertices(remap)
             )
         }
         else { selectedSkin = nil }

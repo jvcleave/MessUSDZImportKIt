@@ -309,6 +309,20 @@ struct USDZImporterTests
             triangleIndices: [0, 1, 2, 1, 3, 2],
             textureCoordinates: nil
         ))
+        let offsets: [SIMD4<Float>] = [
+            SIMD4(1, 0, 0, 0), .zero,
+            SIMD4(2, 0, 0, 2), SIMD4(0, 1, 0, 0),
+            SIMD4(3, 0, 0, 3), SIMD4(1, 0, 0, 0),
+        ]
+        let track = try USDZBlendShapeTrack(
+            keys: [
+                .init(time: 0, targets: [.init(start: 0, count: 1, weight: 1)]),
+                .init(time: 1, targets: [.init(start: 1, count: 2, weight: 0.5)]),
+                .init(time: 2, targets: [.init(start: 1, count: 2, weight: 1)]),
+            ],
+            offsets: offsets.withUnsafeBytes { Data($0) },
+            minimumVertexCount: 4
+        )
         let part = USDZMeshPart(
             vertexCorrespondence: .remapped([8, 2, 3, 5]),
             name: "Panel",
@@ -316,7 +330,14 @@ struct USDZImporterTests
             materialPath: nil,
             isDoubleSided: false,
             geometry: geometry,
-            skin: nil,
+            skin: USDZMeshSkin(
+                skeletonPath: "/Human/Rig",
+                positions: geometry.positions,
+                normals: geometry.normals,
+                influencesPerVertex: 1,
+                influences: Array(repeating: .init(joint: 0, weight: 1), count: 4),
+                blendShapes: track
+            ),
             regions: []
         )
         let material = try part.selectingTriangles([1], displayName: "Right")
@@ -328,6 +349,18 @@ struct USDZImporterTests
         }
         #expect(ids == [2, 5, 3])
         #expect(material.geometry.positions == [geometry.positions[1], geometry.positions[3], geometry.positions[2]])
+        let selection = try #require(material.skin?.blendShapes)
+        #expect(selection.sample(at: 0).isEmpty)
+        #expect(selection.offsets.count == 64)
+        for time in [0.5, 1, 1.5, 2, 0]
+        {
+            var positions = geometry.positions, normals = geometry.normals
+            try track.apply(at: time, positions: &positions, normals: &normals)
+            var compact = material.geometry.positions, compactNormals = material.geometry.normals
+            try selection.apply(at: time, positions: &compact, normals: &compactNormals)
+            #expect(compact == [1, 3, 2].map { positions[$0] })
+            #expect(compactNormals == [1, 3, 2].map { normals[$0] })
+        }
     }
 
     @Test func generatesFlatNormalsForSmallOpposingFacesAndPreservesCornerAttributes() throws

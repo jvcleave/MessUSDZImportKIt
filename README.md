@@ -77,7 +77,7 @@ For a Creator single-Human clip, enable `includeSkeletalAnimation`. Each support
 
 For GPU playback, `sample(at:)` returns up to six weighted ranges in the packed offsets. Each record contains a position delta with the bind vertex index in its fourth component, then a normal delta. Both are four-component floats. Use `maximumWeightSum` when deriving conservative bounds.
 
-Support is specific to Creator rigs at `/Human/Rig` and `/MocapScene/Mesh_XX/Rig`, with sparse indexed position and normal offsets, identity geometry binding, Y up, meters and start time zero. General blend shape rigs, in-betweens and partial selection of a corrected mesh are outside this profile. Inspect import issues before accepting a partial result. Existing joint-only animations have no correction track.
+Support is specific to Creator rigs at `/Human/Rig` and `/MocapScene/Mesh_XX/Rig`, with sparse indexed position and normal offsets, identity geometry binding, Y up, meters and start time zero. Selecting triangles remaps those offsets to the compacted vertices and preserves the key times. General blend shape rigs and in-betweens are outside this profile. Inspect import issues before accepting a partial result. Existing joint-only animations have no correction track.
 
 ## Layer tools
 
