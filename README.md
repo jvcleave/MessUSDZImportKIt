@@ -46,6 +46,7 @@ the declaration and content. This API is newer than 1.5.0.
 
 - Find mesh `parts` in `nodes`. Look up `materialPath` in `materials` or `unresolvedMaterials` by `path`, and each texture binding’s `archivePath` in `images`. The scene uses meters and a right-handed Y-up frame, with bottom-left UVs and top-left RGBA8 rows. [Result types](Sources/MessUSDZImportKit/USDZImportTypes.swift)
 - Use `skin.skeletonPath` to find a rig or skeleton and apply its `worldTransform`. Sample a rig’s `jointMatrices(at:)` in seconds from the authored start. [Skeletal animation](Sources/MessUSDZImportKit/USDZSkeletalAnimation.swift)
+- For a time-sampled UsdUVTexture file, use `binding.archivePath(at: seconds)` with the same stage-relative time as the pose. Samples hold until the next key, including when seeking backward. The caller controls looping. `binding.archivePath` retains the authored default or the first member if no default exists. With image loading enabled, every distinct referenced member is decoded under the shared pixel budget. An unreadable frame makes the material unresolved. [Texture binding](Sources/MessUSDZImportKit/USDZTextureBinding.swift)
 - Check `completeness` and `issues` for skipped content or unresolved materials by source path. Region diagnostics appear in `regionIssues`. Failures, including files with no usable triangles, throw `USDZImportFailure` with the stage and collected issues. Cancellation throws `CancellationError`.
 
 ## Shared tracked captures in 1.4.0

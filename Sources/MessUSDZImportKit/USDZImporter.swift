@@ -141,7 +141,7 @@ public actor USDZImporter
                 for material in description.materials.values
                 {
                     try Task.checkCancellation()
-                    for binding in material.maps.values { needed.insert(binding.archivePath) }
+                    for binding in material.maps.values { needed.formUnion(binding.referencedPaths) }
                 }
                 if !needed.isEmpty
                 {
@@ -170,22 +170,24 @@ public actor USDZImporter
                 try Task.checkCancellation()
                 do
                 {
-                    for binding in material.maps.values.sorted(by: { $0.archivePath < $1.archivePath }) where images[binding.archivePath] == nil
+                    let paths = material.maps.values.reduce(into: Set<String>()) { $0.formUnion($1.referencedPaths) }
+                    for path in paths.sorted() where images[path] == nil
                     {
-                        if let reason = failedImages[binding.archivePath] { throw reason }
+                        try Task.checkCancellation()
+                        if let reason = failedImages[path] { throw reason }
                         let image: USDZImage
-                        do { image = try USDImageDecoder.decode(binding.archivePath, entry: textureEntries[binding.archivePath], archive: archive, limits: limits, remainingBytes: limits.maximumDecodedBytes - byteCount) }
+                        do { image = try USDImageDecoder.decode(path, entry: textureEntries[path], archive: archive, limits: limits, remainingBytes: limits.maximumDecodedBytes - byteCount) }
                         catch is CancellationError { throw CancellationError() }
                         catch
                         {
-                            let reason = (error as? USDZImportError) ?? .invalidTexture(binding.archivePath)
+                            let reason = (error as? USDZImportError) ?? .invalidTexture(path)
                             if case .capacityExceeded = reason { throw reason }
-                            failedImages[binding.archivePath] = reason
+                            failedImages[path] = reason
                             throw reason
                         }
                         byteCount += image.rgba8Data.count
                         guard byteCount <= limits.maximumDecodedBytes else { throw USDZImportError.capacityExceeded }
-                        images[binding.archivePath] = image
+                        images[path] = image
                     }
                 }
                 catch let reason as USDZImportError

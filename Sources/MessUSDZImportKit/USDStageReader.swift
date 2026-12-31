@@ -1,21 +1,6 @@
 import Foundation
 import simd
 
-public struct USDZTextureBinding: Sendable
-{
-    public let archivePath: String
-    public let channel: String
-    public let colorSpace: String
-    public let wrap: String
-    public let wrapT: String
-    public let generatesMipmaps: Bool
-    public let constantVertexColor: SIMD4<Float>?
-    public let scalesVertexColors: Bool
-    public let scale: SIMD4<Float>
-    public let bias: SIMD4<Float>
-    public let uvSet: String
-}
-
 public struct USDZMaterial: Sendable
 {
     public let path: String
@@ -281,6 +266,7 @@ actor USDStageReader
         var isCreatorMocapScene = false
         var mocapTrackIDs: [String: UInt64] = [:]
         var mocapSamples: [String: [USDZRigVisibility.Sample]] = [:]
+        var fileSamples: [String: [USDZTextureBinding.Sample]] = [:]
         var meshAttributions: [String: [String]] = [:]
         let readsShapes = includeSkeletalAnimation || includeMappedSkeletons
         var arrays = [String: [String: ArraySlice<UInt8>]]()
@@ -460,6 +446,10 @@ actor USDStageReader
                                 }
                                 weightsByMotion[path] = samples
                             }
+                            else if type == "Shader", name == "inputs:file.timeSamples"
+                            {
+                                fileSamples[path] = try Self.readTextureSamples(&lexer, path: path)
+                            }
                             else if isMocapSlot, name == "visibility.timeSamples"
                             {
                                 mocapSamples[path] = try Self.readMocapVisibility(&lexer, path: path)
@@ -577,21 +567,8 @@ actor USDStageReader
         // The resolver can normalize repeated separators and dot segments.
         // Only accept paths to this package, never a different external file.
         let packagePrefixes = [sourceURL.path, sourceURL.standardized.path, sourceURL.standardizedFileURL.path].map { $0 + "[" }
-        func texture(_ connection: String, vertexFactor: SIMD4<Float>?) throws -> USDZTextureBinding
+        func member(_ reference: String) throws -> String
         {
-            guard let separator = connection.range(of: ".outputs:")
-            else { throw USDZImportError.unsupportedContent("USD texture connection") }
-            let path = String(connection[..<separator.lowerBound])
-            let channel = String(connection[separator.upperBound...])
-            guard ["r", "g", "b", "a", "rgb"].contains(channel),
-                  let reader = prims[path], Self.text(reader.properties["info:id"]) == "UsdUVTexture",
-                  case let .asset(reference)? = reader.properties["inputs:file"],
-                  case let .path(uvConnection)? = reader.properties["inputs:st.connect"],
-                  let uvSeparator = uvConnection.range(of: ".outputs:"),
-                  let uvReader = prims[String(uvConnection[..<uvSeparator.lowerBound])],
-                  Self.text(uvReader.properties["info:id"]) == "UsdPrimvarReader_float2",
-                  let uvSet = Self.text(uvReader.properties["inputs:varname"])
-            else { throw USDZImportError.unsupportedContent(path) }
             let archivePath: String
             if reference.hasSuffix("]"), let prefix = packagePrefixes.first(where: { reference.hasPrefix($0) })
             { archivePath = String(reference.dropFirst(prefix.count).dropLast()) }
@@ -601,8 +578,48 @@ actor USDStageReader
                 else { throw USDZImportError.unsupportedContent("external USD texture") }
                 archivePath = reference
             }
-            guard archivePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ $0.isEmpty == false && $0 != "." && $0 != ".." }), archivePath.contains("\\") == false
+            guard !archivePath.isEmpty, !archivePath.contains("["), !archivePath.contains("]"),
+                  archivePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ $0.isEmpty == false && $0 != "." && $0 != ".." }), archivePath.contains("\\") == false
             else { throw USDZImportError.invalidTexture(archivePath) }
+            return archivePath
+        }
+        var normalizedSamples: [String: [USDZTextureBinding.Sample]] = [:]
+        func texture(_ connection: String, vertexFactor: SIMD4<Float>?) throws -> USDZTextureBinding
+        {
+            guard let separator = connection.range(of: ".outputs:")
+            else { throw USDZImportError.unsupportedContent("USD texture connection") }
+            let path = String(connection[..<separator.lowerBound])
+            let channel = String(connection[separator.upperBound...])
+            guard ["r", "g", "b", "a", "rgb"].contains(channel),
+                  let reader = prims[path], Self.text(reader.properties["info:id"]) == "UsdUVTexture",
+                  case let .path(uvConnection)? = reader.properties["inputs:st.connect"],
+                  let uvSeparator = uvConnection.range(of: ".outputs:"),
+                  let uvReader = prims[String(uvConnection[..<uvSeparator.lowerBound])],
+                  Self.text(uvReader.properties["info:id"]) == "UsdPrimvarReader_float2",
+                  let uvSet = Self.text(uvReader.properties["inputs:varname"])
+            else { throw USDZImportError.unsupportedContent(path) }
+            guard !reader.properties.keys.contains(where: { $0.hasSuffix(".timeSamples") && $0 != "inputs:file.timeSamples" })
+            else { throw USDZImportError.unsupportedContent("animated texture settings at " + path) }
+            let samples: [USDZTextureBinding.Sample]
+            if let cached = normalizedSamples[path] { samples = cached }
+            else
+            {
+                var normalized = [USDZTextureBinding.Sample]()
+                for entry in fileSamples[path] ?? []
+                {
+                    try Task.checkCancellation()
+                    let seconds = (entry.time - start) / rate
+                    guard seconds.isFinite, seconds > (normalized.last?.time ?? -.infinity)
+                    else { throw USDZImportError.invalidSourceMetadata }
+                    normalized.append(.init(time: seconds, archivePath: try member(entry.archivePath)))
+                }
+                samples = normalized
+                normalizedSamples[path] = samples
+            }
+            let archivePath: String
+            if case let .asset(reference)? = reader.properties["inputs:file"] { archivePath = try member(reference) }
+            else if reader.properties["inputs:file"] == nil, let first = samples.first { archivePath = first.archivePath }
+            else { throw USDZImportError.unsupportedContent(path) }
             let wrapS = Self.text(reader.properties["inputs:wrapS"]) ?? "repeat"
             let wrapT = Self.text(reader.properties["inputs:wrapT"]) ?? "repeat"
             guard ["repeat", "clamp", "mirror"].contains(wrapS), ["repeat", "clamp", "mirror"].contains(wrapT)
@@ -626,6 +643,7 @@ actor USDStageReader
             guard mipmap == "linear" || mipmap == "none" else { throw USDZImportError.unsupportedContent("texture mipmap sampling") }
             return USDZTextureBinding(
                 archivePath: archivePath,
+                samples: samples,
                 channel: channel,
                 colorSpace: colorSpace,
                 wrap: wrapS,
@@ -715,6 +733,7 @@ actor USDStageReader
                 {
                     maps["roughness"] = USDZTextureBinding(
                         archivePath: gloss.archivePath,
+                        samples: gloss.samples,
                         channel: gloss.channel,
                         colorSpace: gloss.colorSpace,
                         wrap: gloss.wrap,
@@ -1161,6 +1180,24 @@ actor USDStageReader
             return version == "1" || version == String(USDZMocapSceneFormat.sceneVersion)
         }
         return false
+    }
+
+    private static func readTextureSamples(_ lexer: inout Lexer, path: String) throws -> [USDZTextureBinding.Sample]
+    {
+        var samples = [USDZTextureBinding.Sample]()
+        while let entry = try lexer.next(skipNewlines: true)
+        {
+            try Task.checkCancellation()
+            if case .symbol(125) = entry, !samples.isEmpty { return samples }
+            if case .symbol(44) = entry { continue }
+            guard case let .word(key) = entry, key.last == ":", let time = Double(key.dropLast()),
+                  time.isFinite, time > (samples.last?.time ?? -.infinity),
+                  case let .asset(reference)? = try lexer.next(skipNewlines: true)
+            else { throw USDZImportError.unsupportedContent("invalid texture samples at " + path) }
+            guard samples.count < USDSkeletalGeometryReader.maximumSamples else { throw USDZImportError.capacityExceeded }
+            samples.append(.init(time: time, archivePath: reference))
+        }
+        throw USDZImportError.unsupportedContent("incomplete texture samples at " + path)
     }
 
     private static func readMocapVisibility(_ lexer: inout Lexer, path: String) throws -> [USDZRigVisibility.Sample]
